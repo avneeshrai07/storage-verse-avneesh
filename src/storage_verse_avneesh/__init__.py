@@ -9,8 +9,9 @@ from .help import help, list_backends, backend_info
 from .protocols import CacheBackend
 
 # CRITICAL: triggers @register() decorators
-from .backends.cache import redis_backend      # noqa: F401
-from .backends.cache import upstash_backend    # noqa: F401
+from .backends.cache.redis import redis_backend       # noqa: F401
+from .backends.cache.upstash import upstash_backend   # noqa: F401
+from .backends.database import postgres_backend        # noqa: F401
 
 __all__ = [
     "StorageError",

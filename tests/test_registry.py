@@ -7,7 +7,7 @@ from storage_verse_avneesh.registry import get_constructor, is_registered, list_
 from storage_verse_avneesh.exceptions import BackendNotFoundError
 
 
-EXPECTED_BACKENDS = {"redis", "upstash"}
+EXPECTED_BACKENDS = {"redis", "upstash", "postgres"}
 
 
 def test_all_expected_backends_registered():

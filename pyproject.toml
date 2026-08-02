@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "storage-verse-avneesh"
 version = "0.1.0"
-description = "Async storage router across Redis, Upstash, and future backends"
+description = "Async storage router across Redis, Upstash, PostgreSQL, and future backends"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -13,7 +13,7 @@ authors = [
     { name = "Avneesh Rai", email = "ofc.avneesh@gmail.com" },
 ]
 requires-python = ">=3.10"
-keywords = ["storage", "cache", "redis", "upstash", "database", "key-value"]
+keywords = ["storage", "cache", "redis", "upstash", "database", "postgres", "asyncpg", "key-value"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -33,8 +33,11 @@ redis = [
 upstash = [
     "upstash-redis>=1.0",
 ]
+database = [
+    "asyncpg>=0.29",
+]
 all = [
-    "storage-verse-avneesh[redis,upstash]",
+    "storage-verse-avneesh[redis,upstash,database]",
 ]
 dev = [
     "storage-verse-avneesh[all]",

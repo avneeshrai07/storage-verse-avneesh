@@ -4,12 +4,13 @@ from typing import Optional
 
 from upstash_redis.asyncio import Redis as _UpstashClient
 
-from ..._register import register
-from ...exceptions import StorageConnectionError, StorageOperationError
+from ...._register import register
+from ....exceptions import StorageConnectionError, StorageOperationError
 
 logger = logging.getLogger(__name__)
 BACKEND_NAME = "upstash"
 DISPLAY_NAME = "Upstash Redis"
+CATEGORY = "cache"
 SUPPORTS_PUBSUB = False
 SUPPORTS_TRANSACTIONS = False
 NOTES = (

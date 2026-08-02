@@ -1,7 +1,13 @@
 # storage-verse-avneesh
 
-Async storage router across Redis, Upstash, and future backends (SQL,
-document stores, ...).
+Async storage router across Redis, Upstash, PostgreSQL, and future backends.
+
+Backends are grouped by **category**, not forced into one shape: `redis` and
+`upstash` live under [`backends/cache/`](src/storage_verse_avneesh/backends/cache/)
+sharing a get/set interface; `postgres` lives under
+[`backends/database/`](src/storage_verse_avneesh/backends/database/) with its
+own connection-pool-and-query API, since SQL access doesn't fit a key-value
+shape. Each backend has its own folder and its own self-contained code.
 
 Unlike an LLM call (one shape: prompt in, text out), storage operations are
 heterogeneous — `get`, `set`, `incr`, `delete` all return different native
@@ -15,7 +21,8 @@ failure.
 ```bash
 pip install "storage-verse-avneesh[redis]"     # Redis only
 pip install "storage-verse-avneesh[upstash]"   # Upstash only
-pip install "storage-verse-avneesh[all]"       # both
+pip install "storage-verse-avneesh[database]"  # PostgreSQL (asyncpg) only
+pip install "storage-verse-avneesh[all]"       # all three
 ```
 
 ## Usage
@@ -37,6 +44,45 @@ asyncio.run(main())
 
 For Upstash: `get_store("upstash", url="...", token="...")` (both from the
 Upstash console).
+
+### PostgreSQL (a `database`, not a `cache`, backend)
+
+`postgres` doesn't implement `get`/`set` — it's a connection-pool manager
+with a query API, since SQL access needs queries and transactions, not
+key-value operations. Configuration comes from environment variables
+(`ENVIRONMENT`, `DATABASE_URL` or `DB_HOST`/`DB_PORT`/`DB_USER`/
+`DB_PASSWORD`/`DB_NAME`), read lazily the first time a pool is actually
+created — not from `get_store()` kwargs:
+
+```python
+import asyncio
+from storage_verse_avneesh import get_store
+
+async def main():
+    db = get_store("postgres")   # no config kwargs
+
+    row = await db.fetchrow("SELECT * FROM users WHERE id = $1", 1)
+    count = await db.fetchval("SELECT count(*) FROM users")
+    await db.execute("UPDATE users SET last_seen = now() WHERE id = $1", 1)
+
+    async with db.transaction() as conn:
+        await conn.execute("UPDATE accounts SET balance = balance - $1 WHERE id = $2", 100, 1)
+        await conn.execute("UPDATE accounts SET balance = balance + $1 WHERE id = $2", 100, 2)
+        # commits on clean exit, rolls back automatically if either line raises
+
+asyncio.run(main())
+```
+
+`execute`/`fetch`/`fetchrow`/`fetchval` each pull a connection from the
+managed pool automatically and raise `StorageOperationError` on a Postgres
+failure (matching how the cache backends report failures). Need something
+these don't cover (`LISTEN`/`NOTIFY`, prepared statements, cursors)? Drop to
+`pool = await db.get_pool()` (or `await db.wait_for_connection_pool()` for
+retry-with-backoff) for direct `asyncpg` access.
+
+The manager handles pool health checks (dead pools are transparently
+recreated), Postgres `date`/`time` codec registration, and clean shutdown
+via `await db.close()`.
 
 ## Connection reuse
 
@@ -81,10 +127,11 @@ protocol has no persistent connection for either. Raises
 
 ## Registered backends
 
-| `name`    | Category | Notes                                               |
-|-----------|----------|------------------------------------------------------|
-| `redis`   | cache    | pub/sub and transactions supported                   |
-| `upstash` | cache    | no pub/sub, no multi-command transactions (REST-only) |
+| `name`     | Category | Notes                                                |
+|------------|----------|-------------------------------------------------------|
+| `redis`    | cache    | pub/sub and transactions supported                    |
+| `upstash`  | cache    | no pub/sub, no multi-command transactions (REST-only)  |
+| `postgres` | database | execute/fetch/fetchrow/fetchval/transaction, not get/set - see above |
 
 ## The `CacheBackend` protocol
 
@@ -104,8 +151,10 @@ async def close(self) -> None: ...
 
 This is why `redis` and `upstash` are genuinely interchangeable for
 key-value use — code written against `CacheBackend` works with either.
-Future backends outside the key-value shape (SQL, document stores) will get
-their own protocol rather than being forced into this one.
+`postgres` deliberately does **not** implement this protocol — it's a
+`database`-category backend with its own shape (see above). Future
+non-key-value backends (document stores, etc.) will get their own protocol
+too, rather than being forced into `CacheBackend`.
 
 ## Exceptions
 

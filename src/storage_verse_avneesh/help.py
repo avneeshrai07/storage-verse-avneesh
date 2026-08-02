@@ -23,9 +23,7 @@ def list_backends() -> list[dict[str, str]]:
         result.append({
             "name": name,
             "display_name": getattr(module, "DISPLAY_NAME", name),
-            # Only one category exists today - revisit this once a
-            # non-key-value backend (SQL, document store, ...) is added.
-            "category": "cache",
+            "category": getattr(module, "CATEGORY", "unknown"),
         })
     return result
 
@@ -33,13 +31,16 @@ def list_backends() -> list[dict[str, str]]:
 def backend_info(name: str) -> dict[str, Any]:
     """
     Return what it takes to construct a specific backend via get_store(),
-    and what it supports (pub/sub, transactions vary by backend - see `notes`).
+    and what it supports. Cache backends (redis, upstash) expose get/set/...;
+    a database backend (postgres) instead exposes a connection-pool manager -
+    check `category` and `notes` before assuming a get/set shape.
     """
     constructor = get_constructor(name)  # raises BackendNotFoundError if unknown
     module = _module_of(constructor)
     return {
         "name": name,
         "display_name": getattr(module, "DISPLAY_NAME", name),
+        "category": getattr(module, "CATEGORY", "unknown"),
         "description": inspect.getdoc(constructor),
         "supports_pubsub": getattr(module, "SUPPORTS_PUBSUB", False),
         "supports_transactions": getattr(module, "SUPPORTS_TRANSACTIONS", False),

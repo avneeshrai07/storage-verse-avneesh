@@ -15,7 +15,16 @@ def test_list_backends_lists_every_registered_backend():
 def test_list_backends_entries_have_display_name_and_category():
     for entry in sv.list_backends():
         assert entry["display_name"]
-        assert entry["category"] == "cache"
+        assert entry["category"] in {"cache", "database"}
+
+
+def test_redis_and_upstash_are_cache_category():
+    for name in ("redis", "upstash"):
+        assert sv.backend_info(name)["category"] == "cache"
+
+
+def test_postgres_is_database_category():
+    assert sv.backend_info("postgres")["category"] == "database"
 
 
 def test_backend_info_raises_for_unknown_name():
