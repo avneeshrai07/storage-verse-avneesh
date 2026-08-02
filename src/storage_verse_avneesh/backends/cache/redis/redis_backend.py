@@ -67,6 +67,24 @@ class RedisStore:
     async def close(self) -> None:
         await self._client.aclose()
 
+    async def rpush(self, key: str, *values: str) -> int:
+        try:
+            return await self._client.rpush(key, *values)
+        except redis.RedisError as exc:
+            raise StorageOperationError(f"redis RPUSH {key!r} failed: {exc}") from exc
+
+    async def ltrim(self, key: str, start: int, stop: int) -> bool:
+        try:
+            return bool(await self._client.ltrim(key, start, stop))
+        except redis.RedisError as exc:
+            raise StorageOperationError(f"redis LTRIM {key!r} failed: {exc}") from exc
+
+    async def lrange(self, key: str, start: int, stop: int) -> list[str]:
+        try:
+            return await self._client.lrange(key, start, stop)
+        except redis.RedisError as exc:
+            raise StorageOperationError(f"redis LRANGE {key!r} failed: {exc}") from exc
+
 
 @register(BACKEND_NAME)
 def build_redis_store(**config) -> RedisStore:

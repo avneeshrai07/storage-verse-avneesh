@@ -75,6 +75,24 @@ class UpstashStore:
         # the method so every backend can be treated uniformly by callers.
         pass
 
+    async def rpush(self, key: str, *values: str) -> int:
+        try:
+            return await self._client.rpush(key, *values)
+        except Exception as exc:
+            raise StorageOperationError(f"upstash RPUSH {key!r} failed: {exc}") from exc
+
+    async def ltrim(self, key: str, start: int, stop: int) -> bool:
+        try:
+            return bool(await self._client.ltrim(key, start, stop))
+        except Exception as exc:
+            raise StorageOperationError(f"upstash LTRIM {key!r} failed: {exc}") from exc
+
+    async def lrange(self, key: str, start: int, stop: int) -> list[str]:
+        try:
+            return await self._client.lrange(key, start, stop)
+        except Exception as exc:
+            raise StorageOperationError(f"upstash LRANGE {key!r} failed: {exc}") from exc
+
 
 @register(BACKEND_NAME)
 def build_upstash_store(**config) -> UpstashStore:
