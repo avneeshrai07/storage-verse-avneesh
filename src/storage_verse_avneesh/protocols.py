@@ -1,0 +1,26 @@
+# src/storage_verse_avneesh/protocols.py
+
+from __future__ import annotations
+
+from typing import Optional, Protocol, runtime_checkable
+
+
+@runtime_checkable
+class CacheBackend(Protocol):
+    """
+    Common interface every key-value backend (Redis, Upstash, ...) implements.
+
+    New backends don't need to inherit from this - it's a structural
+    (duck-typed) Protocol, so any class implementing these methods with
+    these signatures satisfies it. Useful for isinstance checks and typing
+    code that should work against any interchangeable cache backend.
+    """
+
+    async def get(self, key: str) -> Optional[str]: ...
+    async def set(self, key: str, value: str, ttl_seconds: Optional[int] = None) -> bool: ...
+    async def delete(self, key: str) -> int: ...
+    async def exists(self, key: str) -> bool: ...
+    async def expire(self, key: str, ttl_seconds: int) -> bool: ...
+    async def incr(self, key: str, amount: int = 1) -> int: ...
+    async def ping(self) -> bool: ...
+    async def close(self) -> None: ...

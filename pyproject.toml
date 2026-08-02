@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "storage-verse-avneesh"
+version = "0.1.0"
+description = "Async storage router across Redis, Upstash, and future backends"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Avneesh Rai", email = "ofc.avneesh@gmail.com" },
+]
+requires-python = ">=3.10"
+keywords = ["storage", "cache", "redis", "upstash", "database", "key-value"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Typing :: Typed",
+]
+
+dependencies = []
+
+[project.optional-dependencies]
+redis = [
+    "redis>=5.0",
+]
+upstash = [
+    "upstash-redis>=1.0",
+]
+all = [
+    "storage-verse-avneesh[redis,upstash]",
+]
+dev = [
+    "storage-verse-avneesh[all]",
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+]
+
+[project.urls]
+Homepage = "https://github.com/avneeshrai07/storage-verse-avneesh"
+Repository = "https://github.com/avneeshrai07/storage-verse-avneesh"
+Issues = "https://github.com/avneeshrai07/storage-verse-avneesh/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+storage_verse_avneesh = ["py.typed"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
