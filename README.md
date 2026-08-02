@@ -77,8 +77,8 @@ asyncio.run(main())
 managed pool automatically and raise `StorageOperationError` on a Postgres
 failure (matching how the cache backends report failures). Need something
 these don't cover (`LISTEN`/`NOTIFY`, prepared statements, cursors)? Drop to
-`pool = await db.get_pool()` (or `await db.wait_for_connection_pool()` for
-retry-with-backoff) for direct `asyncpg` access.
+`pool = await db.get_pool()` (or `await db.connect()` for retry-with-backoff)
+for direct `asyncpg` access.
 
 The manager handles pool health checks (dead pools are transparently
 recreated), Postgres `date`/`time` codec registration, and clean shutdown
@@ -108,6 +108,119 @@ and the transport level (the backend's own client).
 
 Call `await close_all()` once, on app shutdown, to close every cached
 backend and clear the cache.
+
+### Example: wiring this into a project
+
+A minimal FastAPI project using this library end to end:
+
+```
+myproject/
+  .env
+  app/
+    __init__.py
+    db.py               <- the ONE file that talks to storage-verse-avneesh
+    main.py               <- wires startup/shutdown
+    services/
+      user_service.py     <- uses the DB, never calls get_store() directly
+    routers/
+      users.py             <- uses the service, never touches the DB directly
+```
+
+**`.env`** — you own this file; the library never reads it directly, only
+`os.environ` after something loads it:
+
+```bash
+ENVIRONMENT=local_environment
+DATABASE_URL=postgresql://user:pass@host/dbname?sslmode=require
+```
+
+**`app/db.py`** — the only place in the project that calls `get_store()`:
+
+```python
+import os
+from storage_verse_avneesh import get_store
+
+def get_db():
+    """
+    Postgres reads its own config from env vars, so this is a thin
+    passthrough - but every caller going through this one function
+    guarantees they all hit the exact same get_store() cache entry.
+    """
+    return get_store("postgres")
+
+def get_cache():
+    """
+    Here it DOES matter that this is the only place url= is passed - two
+    files independently calling get_store("redis", url=...) with even a
+    slightly different value would silently get two different pools.
+    """
+    return get_store("redis", url=os.environ["REDIS_URL"])
+```
+
+**`app/main.py`** — loads `.env`, connects eagerly at startup, closes at shutdown:
+
+```python
+from contextlib import asynccontextmanager
+from dotenv import load_dotenv
+from fastapi import FastAPI
+
+load_dotenv()   # populates os.environ - this line is the entire env setup step
+
+from storage_verse_avneesh import close_all
+from app.db import get_db
+from app.routers import users
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db = get_db()
+    await db.connect()   # retries with backoff; fails fast if the DB is unreachable
+    yield
+    await close_all()      # closes postgres, redis, everything cached
+
+app = FastAPI(lifespan=lifespan)
+app.include_router(users.router)
+```
+
+**`app/services/user_service.py`** — a different file, deep in the app,
+never received `db` as an argument:
+
+```python
+from app.db import get_db
+
+async def get_user_by_id(user_id: int):
+    db = get_db()
+    return await db.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
+
+async def create_user(name: str, email: str):
+    db = get_db()
+    async with db.transaction() as conn:
+        await conn.execute("INSERT INTO users (name, email) VALUES ($1, $2)", name, email)
+```
+
+**`app/routers/users.py`**:
+
+```python
+from fastapi import APIRouter
+from app.services import user_service
+
+router = APIRouter()
+
+@router.get("/users/{user_id}")
+async def read_user(user_id: int):
+    user = await user_service.get_user_by_id(user_id)
+    return dict(user) if user else {"error": "not found"}
+```
+
+`user_service.py` and `main.py` never share a variable — every `get_db()`
+call, from any file at any depth, hits the same `get_store()` cache entry
+and returns the identical pooled connection manager. No dependency
+injection required (though `Depends(get_db)` composes fine on top if you
+want it swappable in tests).
+
+Two things this doesn't do: the cache is **per-process**, not per-cluster —
+`uvicorn --workers 4` gives each worker its own pool, which is what you
+want; and it's safe under asyncio but not guaranteed thread-safe if you call
+`get_store()` concurrently from separate OS threads rather than asyncio tasks.
 
 ## Discovering backends
 

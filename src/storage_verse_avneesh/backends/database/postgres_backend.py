@@ -145,7 +145,7 @@ class DatabaseManager:
                 self._db_pool = None
                 raise
 
-    async def wait_for_connection_pool(self, max_retries: int = 5, initial_delay: float = 1.0, backoff_factor: float = 2.0, max_delay: float = 30.0) -> asyncpg.pool.Pool:
+    async def connect(self, max_retries: int = 5, initial_delay: float = 1.0, backoff_factor: float = 2.0, max_delay: float = 30.0) -> asyncpg.pool.Pool:
         """
         Repeatedly attempt to create a healthy DB pool with exponential backoff + jitter.
         Raises StorageConnectionError if no healthy pool could be established after max_retries.
@@ -181,8 +181,8 @@ class DatabaseManager:
 
         # FIX: previously the loop could exhaust all retries and fall off the end of
         # the function, implicitly returning None despite the return type annotation
-        # promising a Pool. Any caller doing `pool = await wait_for_connection_pool()`
-        # then `pool.acquire()` would hit an AttributeError on None instead of a clear
+        # promising a Pool. Any caller doing `pool = await manager.connect()` then
+        # `pool.acquire()` would hit an AttributeError on None instead of a clear
         # error. Now we raise explicitly.
         logger.error("DB pool creation failed after %d attempts: %s", max_retries, last_error)
         raise StorageConnectionError(

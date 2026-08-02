@@ -143,7 +143,7 @@ async def _noop():
     return None
 
 
-async def test_wait_for_connection_pool_raises_storage_connection_error_after_retries(monkeypatch):
+async def test_connect_raises_storage_connection_error_after_retries(monkeypatch):
     manager = DatabaseManager()
 
     async def always_fails():
@@ -153,4 +153,4 @@ async def test_wait_for_connection_pool_raises_storage_connection_error_after_re
     monkeypatch.setattr(manager, "_ensure_env", _noop)
 
     with pytest.raises(StorageConnectionError, match="failed after 2 attempts"):
-        await manager.wait_for_connection_pool(max_retries=2, initial_delay=0.01, max_delay=0.01)
+        await manager.connect(max_retries=2, initial_delay=0.01, max_delay=0.01)
