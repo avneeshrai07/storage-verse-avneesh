@@ -46,7 +46,7 @@ def reg():
 
 @pytest.mark.parametrize("category,expected", [
     ("cache", {"redis", "upstash"}),
-    ("databases", {"postgres"}),
+    ("databases", {"postgres", "neon"}),
     ("secrets", {"env"}),
 ])
 def test_builtin_backends_are_registered_per_category(category, expected):

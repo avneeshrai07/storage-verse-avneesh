@@ -43,7 +43,7 @@ async def schema(admin):
     name = f"sv_test_{uuid.uuid4().hex[:10]}"
     await admin.execute(f'CREATE SCHEMA "{name}"')
     yield name
-    await admin.execute(f'DROP SCHEMA "{name}" CASCADE')
+    await admin.execute(f'DROP SCHEMA IF EXISTS "{name}" CASCADE')
 
 
 @pytest.fixture
@@ -54,7 +54,9 @@ async def app_role(admin, schema):
     await admin.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO "{role.name}"')
     yield role
     await _drop_sessions(admin, role)
-    await admin.execute(f'DROP OWNED BY "{role.name}"')
+    # The role owns nothing; its only privileges are grants inside the test schema. Dropping the
+    # schema removes them (DROP OWNED BY would need superuser rights on managed servers like Neon).
+    await admin.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
     await admin.execute(f'DROP ROLE "{role.name}"')
 
 

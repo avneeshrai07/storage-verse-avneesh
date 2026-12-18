@@ -31,6 +31,7 @@ def test_list_backends_entries_have_display_name():
     ("redis", "cache"),
     ("upstash", "cache"),
     ("postgres", "databases"),
+    ("neon", "databases"),
     ("env", "secrets"),
 ])
 def test_backend_info_reports_category(name, category):

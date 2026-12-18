@@ -119,6 +119,7 @@ async def healthz():
 | cache | `redis` | `redis` | needs `url`; pub/sub and transactions |
 | cache | `upstash` | `upstash` | needs `url`, `token`; REST-based, no pub/sub or transactions |
 | databases | `postgres` | `database` | arguments and/or env vars (below) |
+| databases | `neon` | `database` | Neon provider: Postgres with Neon defaults; reads `NEON_DATABASE_URL` |
 | secrets | `env` | — | reads `os.environ`; optional `prefix` |
 
 ### Cache
@@ -150,7 +151,7 @@ db = get_database("postgres")   # all from env: ENVIRONMENT=local_environment + 
 | `host`, `port`, `user`, `password`, `database` | `DB_*` env vars (`port` → 5432) | |
 | `ssl` | none (`"require"` for `DATABASE_URL`) | e.g. `"require"` or an `ssl.SSLContext` |
 | `min_size`, `max_size` | 2, 20 | pool size |
-| `statement_cache_size` | 1000 | set `0` behind PgBouncer / Neon / Supabase pooled endpoints |
+| `statement_cache_size` | 1000 | set `0` behind a PgBouncer that lacks prepared-statement support (Neon's pooler works with the default) |
 | `connect_timeout` | 10s | per connection attempt |
 | `command_timeout` | none | default per query; override with `timeout=` per call |
 
@@ -165,6 +166,13 @@ app   = get_database("postgres", user="app",   password=APP_PW,   alias="app",  
 
 Size the pools so `workers × (admin.max_size + app.max_size)` stays under
 the server's `max_connections`.
+
+**Neon** is a provider on top of the same engine: `get_database("neon")` reads
+`NEON_DATABASE_URL` (then `DATABASE_URL`), requires TLS, and allows 30s to
+connect so a suspended compute can wake up. It takes every setting above, so
+admin + app users work the same way (`alias=`). Paste the connection string
+exactly as Neon shows it; both the direct and the `-pooler` endpoint work.
+Use the direct endpoint for LISTEN/NOTIFY, session-level `SET` and advisory locks.
 
 **Queries:**
 
@@ -240,7 +248,7 @@ src/storage_verse_avneesh/
 ├── help.py              help / list_backends / backend_info
 ├── exceptions.py
 ├── cache/               get_cache()      — redis/, upstash/
-├── databases/           get_database()   — engines/sql/postgres/, providers/ (planned)
+├── databases/           get_database()   — engines/sql/postgres/, providers/neon_db/ (more providers planned)
 └── secrets/             get_secrets()    — env/
 ```
 

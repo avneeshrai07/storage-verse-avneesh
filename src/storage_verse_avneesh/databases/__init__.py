@@ -19,6 +19,7 @@ from .protocols import SQLDatabase
 # backend name -> (module, pip extra)
 _BACKENDS = {
     "postgres": (".engines.sql.postgres.postgres_backend", "database"),
+    "neon": (".providers.neon_db.neon_backend", "database"),
 }
 registry.load(_BACKENDS, package=__name__)
 
@@ -32,6 +33,7 @@ def get_database(name: str, *, alias: Optional[str] = None, **config: Any) -> SQ
     later call with the same arguments returns the same client.
 
         postgres: get_database("postgres")   # configured via DATABASE_URL / DB_* env vars
+        neon:     get_database("neon")       # reads NEON_DATABASE_URL (or pass dsn=)
     """
     return registry.get(name, alias=alias, **config)
 
