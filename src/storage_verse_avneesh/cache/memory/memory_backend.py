@@ -4,6 +4,7 @@ import time
 from typing import Callable, Optional
 
 from storage_verse_avneesh.cache._extras import CacheExtras
+from storage_verse_avneesh.cache._prefix import pop_prefix, with_prefix
 from storage_verse_avneesh.cache._register import register
 from storage_verse_avneesh.exceptions import StorageOperationError
 
@@ -132,8 +133,9 @@ class MemoryStore(CacheExtras):
 
 
 @register(BACKEND_NAME)
-def build_memory_store(**config) -> MemoryStore:
-    """Construct a MemoryStore. Takes no configuration."""
+def build_memory_store(**config):
+    """Construct a MemoryStore. Only option: prefix="myapp:" (useful to mirror a prefixed redis in tests)."""
+    prefix = pop_prefix(config)
     if config:
         raise ValueError(f"memory backend takes no configuration, got {sorted(config)}")
-    return MemoryStore()
+    return with_prefix(MemoryStore(), prefix)

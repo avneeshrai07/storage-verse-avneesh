@@ -9,7 +9,7 @@ Secrets category - single entry point: get_secrets().
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional, Union
 
 from ._register import registry
 from .protocols import SecretsBackend
@@ -21,7 +21,11 @@ _BACKENDS = {
 registry.load(_BACKENDS, package=__name__)
 
 
-def get_secrets(name: str, *, alias: Optional[str] = None, **config: Any) -> SecretsBackend:
+# Known names autocomplete in editors; any other string is still accepted.
+SecretsName = Union[Literal["env"], str]
+
+
+def get_secrets(name: SecretsName, *, alias: Optional[str] = None, **config: Any) -> SecretsBackend:
     """
     Return the secrets client for `name` + config, creating it on first use.
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "storage-verse-avneesh"
-version = "0.3.0"
+version = "0.3.1"
 description = "Async cache, database and secrets clients - one entry point per category, created once and reused across your project"
 readme = "README.md"
 license = "Apache-2.0"
@@ -44,6 +44,9 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
 ]
+
+[project.entry-points.pytest11]
+storage_verse = "storage_verse_avneesh.pytest_plugin"
 
 [project.urls]
 Homepage = "https://github.com/avneeshrai07/storage-verse-avneesh"

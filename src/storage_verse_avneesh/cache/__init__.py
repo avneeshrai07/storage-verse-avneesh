@@ -10,7 +10,7 @@ Cache category - single entry point: get_cache().
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional, Union
 
 from ._register import registry
 from .protocols import CacheBackend
@@ -25,7 +25,11 @@ _BACKENDS = {
 registry.load(_BACKENDS, package=__name__)
 
 
-def get_cache(name: str, *, alias: Optional[str] = None, **config: Any) -> CacheBackend:
+# Known names autocomplete in editors; any other string is still accepted (custom backends).
+CacheName = Union[Literal["redis", "upstash", "memory"], str]
+
+
+def get_cache(name: CacheName, *, alias: Optional[str] = None, **config: Any) -> CacheBackend:
     """
     Return the cache client for `name` + config, creating it on first use.
 
@@ -37,7 +41,8 @@ def get_cache(name: str, *, alias: Optional[str] = None, **config: Any) -> Cache
         upstash: get_cache("upstash", url=..., token=...)
         memory:  get_cache("memory")
 
-    Pass alias="..." for a separate client even when config is identical.
+    Pass alias="..." for a separate client even when config is identical, and
+    prefix="myapp:" to prefix every key (several projects can then share one Redis).
     """
     return registry.get(name, alias=alias, **config)
 

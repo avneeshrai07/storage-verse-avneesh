@@ -128,3 +128,22 @@ async def test_a_wrong_token_fails_with_a_clean_error_and_quickly(creds):
     with pytest.raises(StorageError):
         await bad.get("anything")
     assert time.monotonic() - started < 15
+
+
+async def test_prefix_keeps_two_projects_apart_on_one_database(creds):
+    tag = uuid.uuid4().hex[:8]
+    a = get_cache("upstash", url=creds[0], token=creds[1], prefix=f"sv-test:{tag}:a:", alias="proj-a")
+    b = get_cache("upstash", url=creds[0], token=creds[1], prefix=f"sv-test:{tag}:b:", alias="proj-b")
+    raw = get_cache("upstash", url=creds[0], token=creds[1], alias="raw")
+    try:
+        await a.set("user", "from-a")
+        await b.set("user", "from-b")
+        assert await a.get("user") == "from-a" and await b.get("user") == "from-b"
+        assert await raw.get(f"sv-test:{tag}:a:user") == "from-a"            # what is really stored
+        assert await a.get_or_set("hot", lambda: "built", ttl_seconds=30) == "built"
+        async with a.lock("job", ttl_seconds=10):
+            assert await raw.exists(f"sv-test:{tag}:a:job") is True
+    finally:
+        for k in ("user", "hot"):
+            await raw.delete(f"sv-test:{tag}:a:{k}")
+        await raw.delete(f"sv-test:{tag}:b:user")

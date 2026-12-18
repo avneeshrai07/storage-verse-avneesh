@@ -6,6 +6,7 @@ import httpx
 from upstash_redis.asyncio import Redis as _UpstashClient
 
 from storage_verse_avneesh.cache._base import CacheClient
+from storage_verse_avneesh.cache._prefix import pop_prefix, with_prefix
 from storage_verse_avneesh.cache._register import register
 from storage_verse_avneesh.exceptions import StorageConnectionError
 
@@ -112,9 +113,10 @@ class UpstashStore(CacheClient):
 
 
 @register(BACKEND_NAME)
-def build_upstash_store(**config) -> UpstashStore:
-    """Construct an UpstashStore. Required: url, token (from the Upstash console)."""
+def build_upstash_store(**config):
+    """Construct an UpstashStore. Required: url, token (from the Upstash console). Optional: prefix="myapp:" for every key."""
+    prefix = pop_prefix(config)
     missing = [k for k in ("url", "token") if k not in config]
     if missing:
         raise ValueError(f"upstash backend requires {missing}, get them from the Upstash console")
-    return UpstashStore(**config)
+    return with_prefix(UpstashStore(**config), prefix)

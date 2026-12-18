@@ -11,7 +11,7 @@ providers (providers/neon_db, ...) will be connection profiles on top.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional, Union
 
 from ._register import registry
 from .protocols import SQLDatabase
@@ -24,7 +24,11 @@ _BACKENDS = {
 registry.load(_BACKENDS, package=__name__)
 
 
-def get_database(name: str, *, alias: Optional[str] = None, **config: Any) -> SQLDatabase:
+# Known names autocomplete in editors; any other string is still accepted.
+DatabaseName = Union[Literal["postgres", "neon"], str]
+
+
+def get_database(name: DatabaseName, *, alias: Optional[str] = None, **config: Any) -> SQLDatabase:
     """
     Return the database client for `name` + config, creating it on first use.
 

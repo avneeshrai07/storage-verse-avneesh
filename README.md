@@ -16,6 +16,12 @@ anywhere. The library owns the connection pools: nothing connects at import
 time, the first awaited call opens the pool, and the same arguments always
 return the same client — so there's never a second pool by accident.
 
+- **Reconnects by itself.** Dropped connections are replaced; a dead backend
+  fails fast (circuit breaker) instead of stalling every request.
+- **Cache extras built in.** JSON values, `get_or_set` with stampede
+  protection, locks, and a key prefix.
+- **Easy to test.** An in-memory cache backend, `override()` and pytest fixtures.
+
 ## Install
 
 ```bash
@@ -24,6 +30,15 @@ pip install "storage-verse-avneesh[upstash]"   # Upstash
 pip install "storage-verse-avneesh[database]"  # PostgreSQL (asyncpg)
 pip install "storage-verse-avneesh[all]"       # everything
 ```
+
+Straight from GitHub (extras go in the requirement, `requirements.txt` style):
+
+```bash
+pip install "storage-verse-avneesh[redis,database] @ git+https://github.com/avneeshrai07/storage-verse-avneesh.git"
+```
+
+Without the extra for the backend you use, the driver (`asyncpg`, `redis`,
+`upstash-redis`) isn't installed and the backend reports itself unavailable.
 
 The `env` secrets backend needs no extra. Install only what you use:
 `import storage_verse_avneesh` works with any subset, and asking for a
@@ -63,7 +78,7 @@ async def get_user(user_id: int):
     return await db.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
 ```
 
-**`app/main.py`** — warm-up at startup, a health endpoint, and clean shutdown in one line. To add your own startup code, wrap it: `async with sv.storage_lifespan(app): ... yield ...`. Use `storage_lifespan(app, connect=False)` to keep lazy connections but still close cleanly.
+**`app/main.py`** — warm-up at startup, a health endpoint, and clean shutdown:
 
 ```python
 from dotenv import load_dotenv
@@ -81,6 +96,19 @@ async def healthz():
     return await sv.health()
 ```
 
+To add your own startup code, wrap the helper instead of passing it directly:
+
+```python
+@asynccontextmanager
+async def lifespan(app):
+    async with sv.storage_lifespan(app):   # connect_all() ... close_all()
+        ...                                # your startup
+        yield
+        ...                                # your shutdown
+```
+
+`storage_lifespan(app, connect=False)` keeps connections lazy but still closes cleanly.
+
 ## Entry points
 
 | Call | Returns |
@@ -89,6 +117,10 @@ async def healthz():
 | `get_database(name, *, alias=None, **config)` | a `SQLDatabase` (execute/fetch/fetchrow/fetchval/transaction) |
 | `get_secrets(name, *, alias=None, **config)` | a `SecretsBackend` (get/require) |
 
+- **Names autocomplete** in editors (`"redis"`, `"upstash"`, `"memory"`,
+  `"postgres"`, `"neon"`, `"env"`); any other registered name works too.
+  Return types are the protocols (`CacheBackend`, `SQLDatabase`,
+  `SecretsBackend`), so code written against them works with any backend.
 - **Same arguments → same client.** Call it again anywhere and you get the
   instance created first, with its pool.
 - **`alias="..."`** gives a separate client even with identical config
@@ -104,12 +136,13 @@ async def healthz():
 | `await connect_all()` | Opens every created client now, so misconfiguration fails at startup. Raises `StorageConnectionError` naming each client that failed. Optional — without it, pools open lazily. |
 | `await health(timeout=5.0)` | Pings every client concurrently. Never raises: returns `{"ok": bool, "checks": [{category, backend, alias, ok, latency_ms, error}]}`. |
 | `await close_all()` | Closes every client in every category. Call once on shutdown. |
+| `storage_lifespan` | All of the above as one FastAPI/ASGI lifespan: `connect_all()` at startup, `close_all()` at shutdown (also if startup fails). |
 
 ## Backends
 
 | Category | `name` | Install extra | Notes |
 |---|---|---|---|
-| cache | `redis` | `redis` | needs `url`; pub/sub and transactions |
+| cache | `redis` | `redis` | needs `url`; pooled, retries, health checks (below) |
 | cache | `upstash` | `upstash` | needs `url`, `token`; REST-based, no pub/sub or transactions |
 | cache | `memory` | — | in-process, no server; for tests and local runs |
 | databases | `postgres` | `database` | arguments and/or env vars (below) |
@@ -126,6 +159,35 @@ await cache.rpush("recent", "a", "b")    # bounded rolling windows:
 await cache.ltrim("recent", -100, -1)    #   push, trim to last N,
 await cache.lrange("recent", 0, -1)      #   read back
 ```
+
+All methods are `async`. Keys and values are strings.
+
+| Method | Returns |
+|---|---|
+| `get(key)` | the value, or `None` |
+| `set(key, value, ttl_seconds=None)` | `True` |
+| `delete(key)` / `exists(key)` / `expire(key, ttl_seconds)` | count / `bool` / `bool` |
+| `incr(key, amount=1)` | the new integer value |
+| `rpush(key, *values)` / `ltrim(key, start, stop)` / `lrange(key, start, stop)` | list length / `bool` / list (ranges include the end, like Redis) |
+| `ping()` / `close()` | `bool` / — |
+| `set_json` / `get_json` / `get_or_set` / `lock` | see below |
+
+**Settings** (all optional unless marked):
+
+| Setting | Backend | Default | What it does |
+|---|---|---|---|
+| `url` (required) | redis | — | `redis://` or `rediss://` URL |
+| `url`, `token` (required) | upstash | — | from the Upstash console |
+| `prefix` | all | none | prepended to every key |
+| `max_connections`, `timeout` | redis | 50, 20s | pool size; how long a caller waits when all are busy |
+| `health_check_interval` | redis | 30s | idle connections are pinged before reuse |
+| `socket_connect_timeout`, `socket_timeout` | redis | 5s, 10s | connect / read timeouts |
+| `retry` | redis | 3 attempts | a redis-py `Retry`; `None` turns retries off |
+| `rest_retries`, `rest_retry_interval` | upstash | 3, 0.5s | failed request retries |
+| `operation_timeout` | upstash, redis | 10s, none | overall limit per command |
+| `breaker_threshold`, `breaker_reset` | redis, upstash | 5, 30s | circuit breaker (below) |
+
+Any other keyword is passed to redis-py's `from_url` / Upstash's client.
 
 #### Cache features (every cache backend)
 
@@ -145,6 +207,17 @@ async with cache.lock("nightly-job", ttl_seconds=60):
 Values stay plain strings unless you use the `_json` methods or `json=True`.
 `get_or_set` runs the loader anyway if the lock can't be had within `lock_wait`
 seconds, so a stuck lock never takes your app down.
+
+#### Sharing one Redis between projects
+
+```python
+cache = get_cache("redis", url=REDIS_URL, prefix="myapp:")
+await cache.set("user:1", "A")        # stored in Redis as "myapp:user:1"
+```
+
+Works with every cache backend and covers every key, including the ones behind
+`get_or_set` and `lock()`. The prefix is used exactly as given, so include the
+separator. Different prefixes on the same URL are different clients.
 
 #### Dropped connections, timeouts and outages
 
@@ -179,6 +252,19 @@ async def test_endpoint():
 
 Outside the block, `cache` and `db` are exactly as they were. `get_cache("memory")`
 gives the same in-memory backend directly.
+
+The library ships pytest fixtures (loaded automatically once it is installed):
+
+```python
+def test_endpoint(storage_memory_caches):       # every cache your app created -> in-memory
+    ...
+
+def test_with_a_fake_db(storage_override):      # swap any client; undone when the test ends
+    storage_override(db, FakeDatabase())
+```
+
+Import your `storage_configs` first (e.g. at the top of your conftest) so the
+clients exist when `storage_memory_caches` runs.
 
 ### Databases (PostgreSQL)
 
@@ -264,6 +350,18 @@ await secrets.get("API_KEY")             # reads MYAPP_API_KEY, or None
 await secrets.require("DB_PASSWORD")     # raises SecretNotFoundError if unset
 ```
 
+## Good to know
+
+- **One pool per process.** `uvicorn --workers 4` means 4 pools; size
+  `max_size` so `workers × max_size` stays under the database's connection limit.
+- **A retried write can run twice** in Redis and Upstash (`incr`, `rpush`) if the
+  connection drops after the server applied it. Postgres is stricter: it never
+  retries a write that may have been applied.
+- **The circuit breaker is per process.** Each worker counts its own failures.
+- **When a client is rebuilt for a new event loop** the old client's sockets are
+  dropped, not closed; they are released when garbage-collected.
+- **Secrets are async-only** today, and don't yet feed the database settings.
+
 ## Discovering backends
 
 ```python
@@ -294,11 +392,13 @@ All inherit from `StorageError`, so one `except` covers every backend:
 src/storage_verse_avneesh/
 ├── __init__.py          public API
 ├── _registry.py         the Registry every category uses
-├── lifecycle.py         connect_all / health / close_all
+├── lifecycle.py         connect_all / health / close_all / storage_lifespan
+├── _breaker.py          circuit breaker
 ├── help.py              help / list_backends / backend_info
 ├── exceptions.py
 ├── testing.py           override() for tests
-├── cache/               get_cache()      — redis/, upstash/, memory/
+├── pytest_plugin.py     fixtures: storage_memory_caches, storage_override
+├── cache/               get_cache()      — redis/, upstash/, memory/ (+ _base, _extras, _prefix)
 ├── databases/           get_database()   — engines/sql/postgres/, providers/neon_db/ (more providers planned)
 └── secrets/             get_secrets()    — env/
 ```
@@ -311,5 +411,26 @@ category's `__init__.py` with its pip extra.
 
 ```bash
 pip install -e ".[dev]"
-pytest
+pytest -m "not integration"      # unit tests: no servers needed
 ```
+
+**Integration tests** talk to real servers and are skipped unless you point
+them at one:
+
+| Variable | Server |
+|---|---|
+| `TEST_POSTGRES_DSN` | PostgreSQL where the user can `CREATE ROLE` / `CREATE SCHEMA` (e.g. a throwaway Neon branch, direct endpoint) |
+| `TEST_REDIS_URL` | a Redis server |
+| `TEST_UPSTASH_URL`, `TEST_UPSTASH_TOKEN` | an Upstash database |
+| `TEST_NEON_URL` | a Neon database (the connection string as Neon shows it) |
+
+```bash
+pytest -m integration
+```
+
+Set `REQUIRE_INTEGRATION=1` (CI does) to make a missing Postgres/Redis server
+fail instead of skip. The tests create uniquely named schemas, roles and
+`sv-test:` keys and remove them afterwards — still, use throwaway databases.
+
+CI (`.github/workflows/ci.yml`) runs the unit tests on Python 3.10–3.12 and the
+Postgres and Redis integration tests against real service containers.

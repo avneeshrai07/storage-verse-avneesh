@@ -8,6 +8,7 @@ from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialBackoff
 
 from storage_verse_avneesh.cache._base import CacheClient
+from storage_verse_avneesh.cache._prefix import pop_prefix, with_prefix
 from storage_verse_avneesh.cache._register import register
 from storage_verse_avneesh.exceptions import StorageConnectionError
 
@@ -129,8 +130,9 @@ class RedisStore(CacheClient):
 
 
 @register(BACKEND_NAME)
-def build_redis_store(**config) -> RedisStore:
-    """Construct a RedisStore. Required: url (e.g. redis://localhost:6379/0)."""
+def build_redis_store(**config):
+    """Construct a RedisStore. Required: url (e.g. redis://localhost:6379/0). Optional: prefix="myapp:" for every key."""
+    prefix = pop_prefix(config)
     if "url" not in config:
         raise ValueError("redis backend requires a 'url' argument, e.g. redis://localhost:6379/0")
-    return RedisStore(**config)
+    return with_prefix(RedisStore(**config), prefix)
