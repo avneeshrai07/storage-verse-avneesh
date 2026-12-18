@@ -4,13 +4,12 @@ from typing import Optional
 
 import redis.asyncio as redis
 
-from ...._register import register
-from ....exceptions import StorageConnectionError, StorageOperationError
+from storage_verse_avneesh.cache._register import register
+from storage_verse_avneesh.exceptions import StorageConnectionError, StorageOperationError
 
 logger = logging.getLogger(__name__)
 BACKEND_NAME = "redis"
 DISPLAY_NAME = "Redis"
-CATEGORY = "cache"
 SUPPORTS_PUBSUB = True
 SUPPORTS_TRANSACTIONS = True
 NOTES = "Standard Redis (self-hosted or managed), connected over a pooled TCP connection."

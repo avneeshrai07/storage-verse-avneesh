@@ -1,281 +1,203 @@
 # storage-verse-avneesh
 
-Async storage router across Redis, Upstash, PostgreSQL, and future backends.
+Async cache, database and secrets clients for Python projects — one entry
+point per category, set up once and reused everywhere.
 
-Backends are grouped by **category**, not forced into one shape: `redis` and
-`upstash` live under [`backends/cache/`](src/storage_verse_avneesh/backends/cache/)
-sharing a get/set interface; `postgres` lives under
-[`backends/database/`](src/storage_verse_avneesh/backends/database/) with its
-own connection-pool-and-query API, since SQL access doesn't fit a key-value
-shape. Each backend has its own folder and its own self-contained code.
+```python
+from storage_verse_avneesh import get_cache, get_database, get_secrets
 
-Unlike an LLM call (one shape: prompt in, text out), storage operations are
-heterogeneous — `get`, `set`, `incr`, `delete` all return different native
-types. So instead of one `Router.get_response(...)` wrapping every call in a
-uniform envelope, this library gives you a small, cached **client per
-backend** that returns plain Python types and raises typed exceptions on
-failure.
+secrets = get_secrets("env")
+cache   = get_cache("redis", url=REDIS_URL)
+db      = get_database("postgres")
+```
+
+Your project creates its clients **once**, in one file, and imports them
+anywhere. The library owns the connection pools: nothing connects at import
+time, the first awaited call opens the pool, and the same arguments always
+return the same client — so there's never a second pool by accident.
 
 ## Install
 
 ```bash
-pip install "storage-verse-avneesh[redis]"     # Redis only
-pip install "storage-verse-avneesh[upstash]"   # Upstash only
-pip install "storage-verse-avneesh[database]"  # PostgreSQL (asyncpg) only
-pip install "storage-verse-avneesh[all]"       # all three
+pip install "storage-verse-avneesh[redis]"     # Redis
+pip install "storage-verse-avneesh[upstash]"   # Upstash
+pip install "storage-verse-avneesh[database]"  # PostgreSQL (asyncpg)
+pip install "storage-verse-avneesh[all]"       # everything
 ```
 
-## Usage
+The `env` secrets backend needs no extra. Install only what you use:
+`import storage_verse_avneesh` works with any subset, and asking for a
+backend whose dependency is missing raises `BackendUnavailableError` with
+the exact `pip install` command.
 
-```python
-import asyncio
-from storage_verse_avneesh import get_store
-
-async def main():
-    store = get_store("redis", url="redis://localhost:6379/0")
-
-    await store.set("greeting", "hello", ttl_seconds=60)
-    print(await store.get("greeting"))     # "hello"
-    print(await store.incr("visits"))      # 1
-    await store.delete("greeting")
-
-asyncio.run(main())
-```
-
-For Upstash: `get_store("upstash", url="...", token="...")` (both from the
-Upstash console).
-
-### PostgreSQL (a `database`, not a `cache`, backend)
-
-`postgres` doesn't implement `get`/`set` — it's a connection-pool manager
-with a query API, since SQL access needs queries and transactions, not
-key-value operations. Configuration comes from environment variables
-(`ENVIRONMENT`, `DATABASE_URL` or `DB_HOST`/`DB_PORT`/`DB_USER`/
-`DB_PASSWORD`/`DB_NAME`), read lazily the first time a pool is actually
-created — not from `get_store()` kwargs:
-
-```python
-import asyncio
-from storage_verse_avneesh import get_store
-
-async def main():
-    db = get_store("postgres")   # no config kwargs
-
-    row = await db.fetchrow("SELECT * FROM users WHERE id = $1", 1)
-    count = await db.fetchval("SELECT count(*) FROM users")
-    await db.execute("UPDATE users SET last_seen = now() WHERE id = $1", 1)
-
-    async with db.transaction() as conn:
-        await conn.execute("UPDATE accounts SET balance = balance - $1 WHERE id = $2", 100, 1)
-        await conn.execute("UPDATE accounts SET balance = balance + $1 WHERE id = $2", 100, 2)
-        # commits on clean exit, rolls back automatically if either line raises
-
-asyncio.run(main())
-```
-
-`execute`/`fetch`/`fetchrow`/`fetchval` each pull a connection from the
-managed pool automatically and raise `StorageOperationError` on a Postgres
-failure (matching how the cache backends report failures). Need something
-these don't cover (`LISTEN`/`NOTIFY`, prepared statements, cursors)? Drop to
-`pool = await db.get_pool()` (or `await db.connect()` for retry-with-backoff)
-for direct `asyncpg` access.
-
-The manager handles pool health checks (dead pools are transparently
-recreated), Postgres `date`/`time` codec registration, and clean shutdown
-via `await db.close()`.
-
-## Connection reuse
-
-Call `get_store(name, **config)` from anywhere in your codebase — you don't
-need to construct a client once and pass it around manually. The first call
-for a given `(name, config)` pair constructs the backend (and its
-connection pool); every later call with the *same* name and config, from
-any module, returns that exact same cached instance instead of reconnecting:
-
-```python
-# file_a.py
-store = get_store("redis", url=REDIS_URL)
-
-# file_b.py — same instance as file_a.py, no new connection made
-store = get_store("redis", url=REDIS_URL)
-```
-
-Each backend's underlying client also pools connections internally
-(`redis-py`'s async client, Upstash's HTTP client), so concurrent calls
-through the same cached instance don't open a new connection per operation
-either — reuse happens at both the instance level (this library's cache)
-and the transport level (the backend's own client).
-
-Call `await close_all()` once, on app shutdown, to close every cached
-backend and clear the cache.
-
-### Example: wiring this into a project
-
-A minimal FastAPI project using this library end to end:
+## Using it in a project
 
 ```
 myproject/
-  .env
   app/
-    __init__.py
-    db.py               <- the ONE file that talks to storage-verse-avneesh
-    main.py               <- wires startup/shutdown
+    storage_configs.py   <- the ONLY file that touches storage-verse-avneesh
+    main.py              <- startup / shutdown
     services/
-      user_service.py     <- uses the DB, never calls get_store() directly
-    routers/
-      users.py             <- uses the service, never touches the DB directly
+      user_service.py    <- imports clients from storage_configs
 ```
 
-**`.env`** — you own this file; the library never reads it directly, only
-`os.environ` after something loads it:
-
-```bash
-ENVIRONMENT=local_environment
-DATABASE_URL=postgresql://user:pass@host/dbname?sslmode=require
-```
-
-**`app/db.py`** — the only place in the project that calls `get_store()`:
+**`app/storage_configs.py`**
 
 ```python
 import os
-from storage_verse_avneesh import get_store
+from storage_verse_avneesh import get_cache, get_database, get_secrets
 
-def get_db():
-    """
-    Postgres reads its own config from env vars, so this is a thin
-    passthrough - but every caller going through this one function
-    guarantees they all hit the exact same get_store() cache entry.
-    """
-    return get_store("postgres")
-
-def get_cache():
-    """
-    Here it DOES matter that this is the only place url= is passed - two
-    files independently calling get_store("redis", url=...) with even a
-    slightly different value would silently get two different pools.
-    """
-    return get_store("redis", url=os.environ["REDIS_URL"])
+secrets = get_secrets("env")
+cache   = get_cache("redis", url=os.environ["REDIS_URL"])
+db      = get_database("postgres")   # reads DATABASE_URL / DB_* env vars
 ```
 
-**`app/main.py`** — loads `.env`, connects eagerly at startup, closes at shutdown:
+**`app/services/user_service.py`** — no setup, no connection handling:
+
+```python
+from app.storage_configs import cache, db
+
+async def get_user(user_id: int):
+    if cached := await cache.get(f"user:{user_id}"):
+        return cached
+    return await db.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
+```
+
+**`app/main.py`** — optional warm-up, a health endpoint, and clean shutdown:
 
 ```python
 from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 from fastapi import FastAPI
 
-load_dotenv()   # populates os.environ - this line is the entire env setup step
+load_dotenv()
 
-from storage_verse_avneesh import close_all
-from app.db import get_db
-from app.routers import users
+import storage_verse_avneesh as sv
+import app.storage_configs  # noqa: F401  -- creates the clients
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    db = get_db()
-    await db.connect()   # retries with backoff; fails fast if the DB is unreachable
+    await sv.connect_all()   # optional: a bad URL/password fails here, at boot
     yield
-    await close_all()      # closes postgres, redis, everything cached
+    await sv.close_all()     # closes every pool in every category
 
 app = FastAPI(lifespan=lifespan)
-app.include_router(users.router)
+
+@app.get("/healthz")
+async def healthz():
+    return await sv.health()
 ```
 
-**`app/services/user_service.py`** — a different file, deep in the app,
-never received `db` as an argument:
+## Entry points
+
+| Call | Returns |
+|---|---|
+| `get_cache(name, *, alias=None, **config)` | a `CacheBackend` (get/set/delete/incr/rpush/…) |
+| `get_database(name, *, alias=None, **config)` | a `SQLDatabase` (execute/fetch/fetchrow/fetchval/transaction) |
+| `get_secrets(name, *, alias=None, **config)` | a `SecretsBackend` (get/require) |
+
+- **Same arguments → same client.** Call it again anywhere and you get the
+  instance created first, with its pool.
+- **`alias="..."`** gives a separate client even with identical config
+  (e.g. isolated pools for sessions and rate limits). Reusing an alias with
+  different config raises `StorageConfigError`.
+- **Fork-safe.** A forked worker (`gunicorn --preload`, Celery prefork)
+  never reuses its parent's connections; it builds its own on first use.
+
+## Lifecycle
+
+| Call | What it does |
+|---|---|
+| `await connect_all()` | Opens every created client now, so misconfiguration fails at startup. Raises `StorageConnectionError` naming each client that failed. Optional — without it, pools open lazily. |
+| `await health(timeout=5.0)` | Pings every client concurrently. Never raises: returns `{"ok": bool, "checks": [{category, backend, alias, ok, latency_ms, error}]}`. |
+| `await close_all()` | Closes every client in every category. Call once on shutdown. |
+
+## Backends
+
+| Category | `name` | Install extra | Notes |
+|---|---|---|---|
+| cache | `redis` | `redis` | needs `url`; pub/sub and transactions |
+| cache | `upstash` | `upstash` | needs `url`, `token`; REST-based, no pub/sub or transactions |
+| databases | `postgres` | `database` | configured from env vars (below) |
+| secrets | `env` | — | reads `os.environ`; optional `prefix` |
+
+### Cache
 
 ```python
-from app.db import get_db
-
-async def get_user_by_id(user_id: int):
-    db = get_db()
-    return await db.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
-
-async def create_user(name: str, email: str):
-    db = get_db()
-    async with db.transaction() as conn:
-        await conn.execute("INSERT INTO users (name, email) VALUES ($1, $2)", name, email)
+await cache.set("greeting", "hello", ttl_seconds=60)
+await cache.get("greeting")              # "hello"
+await cache.incr("visits")               # 1
+await cache.rpush("recent", "a", "b")    # bounded rolling windows:
+await cache.ltrim("recent", -100, -1)    #   push, trim to last N,
+await cache.lrange("recent", 0, -1)      #   read back
 ```
 
-**`app/routers/users.py`**:
+### Databases (PostgreSQL)
+
+Configured from environment variables, read the first time a pool is
+created: `ENVIRONMENT=local_environment` + `DATABASE_URL`, or
+`DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME`.
 
 ```python
-from fastapi import APIRouter
-from app.services import user_service
+row   = await db.fetchrow("SELECT * FROM users WHERE id = $1", 1)
+count = await db.fetchval("SELECT count(*) FROM users")
+await db.execute("UPDATE users SET last_seen = now() WHERE id = $1", 1)
 
-router = APIRouter()
-
-@router.get("/users/{user_id}")
-async def read_user(user_id: int):
-    user = await user_service.get_user_by_id(user_id)
-    return dict(user) if user else {"error": "not found"}
+async with db.transaction() as conn:   # commits on success, rolls back on error
+    await conn.execute("UPDATE accounts SET balance = balance - $1 WHERE id = $2", 100, 1)
+    await conn.execute("UPDATE accounts SET balance = balance + $1 WHERE id = $2", 100, 2)
 ```
 
-`user_service.py` and `main.py` never share a variable — every `get_db()`
-call, from any file at any depth, hits the same `get_store()` cache entry
-and returns the identical pooled connection manager. No dependency
-injection required (though `Depends(get_db)` composes fine on top if you
-want it swappable in tests).
+Query failures raise `StorageOperationError`. For anything not covered
+(`LISTEN`/`NOTIFY`, cursors), use `pool = await db.get_pool()` directly.
 
-Two things this doesn't do: the cache is **per-process**, not per-cluster —
-`uvicorn --workers 4` gives each worker its own pool, which is what you
-want; and it's safe under asyncio but not guaranteed thread-safe if you call
-`get_store()` concurrently from separate OS threads rather than asyncio tasks.
+### Secrets
+
+```python
+secrets = get_secrets("env", prefix="MYAPP_")
+await secrets.get("API_KEY")             # reads MYAPP_API_KEY, or None
+await secrets.require("DB_PASSWORD")     # raises SecretNotFoundError if unset
+```
 
 ## Discovering backends
 
 ```python
 import storage_verse_avneesh as sv
 
-sv.help()                    # documents list_backends(), backend_info(), get_store()
-sv.list_backends()           # [{"name": "redis", "display_name": "Redis", "category": "cache"}, ...]
-sv.backend_info("upstash")   # what it needs to construct, and what it supports
+sv.help()                        # every callable and what it does
+sv.list_backends()               # all backends, incl. ones whose extra isn't installed
+sv.list_backends("cache")        # one category
+sv.backend_info("upstash")       # what it needs, notes, supports_* flags
 ```
-
-`backend_info(name)` tells you what a backend needs (e.g. `redis` needs
-`url`; `upstash` needs `url` and `token`) and what it supports — e.g.
-`upstash` has no pub/sub or multi-command transactions, since its REST
-protocol has no persistent connection for either. Raises
-`BackendNotFoundError` for an unknown `name`.
-
-## Registered backends
-
-| `name`     | Category | Notes                                                |
-|------------|----------|-------------------------------------------------------|
-| `redis`    | cache    | pub/sub and transactions supported                    |
-| `upstash`  | cache    | no pub/sub, no multi-command transactions (REST-only)  |
-| `postgres` | database | execute/fetch/fetchrow/fetchval/transaction, not get/set - see above |
-
-## The `CacheBackend` protocol
-
-Every key-value backend implements the same structural interface
-([`protocols.py`](src/storage_verse_avneesh/protocols.py)):
-
-```python
-async def get(self, key: str) -> Optional[str]: ...
-async def set(self, key: str, value: str, ttl_seconds: Optional[int] = None) -> bool: ...
-async def delete(self, key: str) -> int: ...
-async def exists(self, key: str) -> bool: ...
-async def expire(self, key: str, ttl_seconds: int) -> bool: ...
-async def incr(self, key: str, amount: int = 1) -> int: ...
-async def ping(self) -> bool: ...
-async def close(self) -> None: ...
-```
-
-This is why `redis` and `upstash` are genuinely interchangeable for
-key-value use — code written against `CacheBackend` works with either.
-`postgres` deliberately does **not** implement this protocol — it's a
-`database`-category backend with its own shape (see above). Future
-non-key-value backends (document stores, etc.) will get their own protocol
-too, rather than being forced into `CacheBackend`.
 
 ## Exceptions
 
-All exceptions inherit from `StorageError`:
+All inherit from `StorageError`, so one `except` covers every backend:
 
-- `BackendNotFoundError` — `name` isn't registered.
-- `StorageConnectionError` — a backend couldn't be reached (connect/ping failure).
-- `StorageOperationError` — a specific operation (get/set/...) failed.
+- `BackendNotFoundError` — no backend with that name in the category.
+- `BackendUnavailableError` — the backend exists but its dependency isn't installed (message has the pip command).
+- `StorageConfigError` — invalid config, e.g. an alias reused with different settings.
+- `StorageConnectionError` — a backend couldn't be reached.
+- `StorageOperationError` — an operation (get/set/fetch/…) failed.
+- `SecretNotFoundError` — `require()` found no such secret.
+
+## Package layout
+
+```
+src/storage_verse_avneesh/
+├── __init__.py          public API
+├── _registry.py         the Registry every category uses
+├── lifecycle.py         connect_all / health / close_all
+├── help.py              help / list_backends / backend_info
+├── exceptions.py
+├── cache/               get_cache()      — redis/, upstash/
+├── databases/           get_database()   — engines/sql/postgres/, providers/ (planned)
+└── secrets/             get_secrets()    — env/
+```
+
+Adding a backend: create its folder, decorate the constructor with that
+category's `@register("name")`, and add it to the `_BACKENDS` map in the
+category's `__init__.py` with its pip extra.
 
 ## Development
 

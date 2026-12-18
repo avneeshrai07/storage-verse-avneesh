@@ -1,9 +1,34 @@
 # src/storage_verse_avneesh/secrets/__init__.py
+
 """
-Secrets category - single entry point: get_secrets(name, **config).
+Secrets category - single entry point: get_secrets().
 
     secrets = get_secrets("env")
-
-Loads the secrets backends (env, ...) with guarded imports so a missing
-optional dependency doesn't break `import storage_verse_avneesh`.
+    password = await secrets.require("DB_PASSWORD")
 """
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from ._register import registry
+from .protocols import SecretsBackend
+
+# backend name -> (module, pip extra). "env" needs no extra.
+_BACKENDS = {
+    "env": (".env.env_backend", ""),
+}
+registry.load(_BACKENDS, package=__name__)
+
+
+def get_secrets(name: str, *, alias: Optional[str] = None, **config: Any) -> SecretsBackend:
+    """
+    Return the secrets client for `name` + config, creating it on first use.
+
+        env: get_secrets("env")                    # reads os.environ
+             get_secrets("env", prefix="MYAPP_")   # reads MYAPP_<name>
+    """
+    return registry.get(name, alias=alias, **config)
+
+
+__all__ = ["get_secrets", "SecretsBackend", "registry"]

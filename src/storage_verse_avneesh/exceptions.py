@@ -1,5 +1,10 @@
 # src/storage_verse_avneesh/exceptions.py
 
+"""
+Every exception this library raises inherits from StorageError, so a
+project can catch one family no matter which backend runs underneath.
+"""
+
 from __future__ import annotations
 
 
@@ -8,7 +13,15 @@ class StorageError(Exception):
 
 
 class BackendNotFoundError(StorageError):
-    """Raised when a requested backend name isn't registered."""
+    """Raised when a requested backend name isn't registered in that category."""
+
+
+class BackendUnavailableError(BackendNotFoundError):
+    """Raised when a backend exists but its optional dependency isn't installed. The message names the pip extra to install."""
+
+
+class StorageConfigError(StorageError, ValueError):
+    """Raised for invalid configuration, e.g. an alias reused with different settings."""
 
 
 class StorageConnectionError(StorageError):
@@ -16,4 +29,12 @@ class StorageConnectionError(StorageError):
 
 
 class StorageOperationError(StorageError):
-    """Raised when a backend operation (get/set/delete/...) fails."""
+    """Raised when a backend operation (get/set/fetch/...) fails."""
+
+
+class SecretNotFoundError(StorageError, KeyError):
+    """Raised by a secrets backend's require() when the secret doesn't exist."""
+
+    def __str__(self) -> str:
+        # KeyError's default str() wraps the message in quotes; keep it readable.
+        return str(self.args[0]) if self.args else ""

@@ -1,10 +1,42 @@
 # src/storage_verse_avneesh/cache/__init__.py
+
 """
-Cache category - single entry point: get_cache(name, **config).
+Cache category - single entry point: get_cache().
 
     cache = get_cache("redis", url=REDIS_URL)
     cache = get_cache("upstash", url=UPSTASH_URL, token=UPSTASH_TOKEN)
-
-Loads the cache backends (redis, upstash, ...) with guarded imports so a
-missing optional dependency doesn't break `import storage_verse_avneesh`.
 """
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from ._register import registry
+from .protocols import CacheBackend
+
+# backend name -> (module, pip extra). A backend whose dependency isn't
+# installed is skipped here and explains how to install it when requested.
+_BACKENDS = {
+    "redis": (".redis.redis_backend", "redis"),
+    "upstash": (".upstash.upstash_backend", "upstash"),
+}
+registry.load(_BACKENDS, package=__name__)
+
+
+def get_cache(name: str, *, alias: Optional[str] = None, **config: Any) -> CacheBackend:
+    """
+    Return the cache client for `name` + config, creating it on first use.
+
+    Call it once (e.g. in your storage_configs.py) and import the result
+    anywhere: no connection is opened until the first awaited call, and
+    every later call with the same arguments returns the same client.
+
+        redis:   get_cache("redis", url="redis://localhost:6379/0")
+        upstash: get_cache("upstash", url=..., token=...)
+
+    Pass alias="..." for a separate client even when config is identical.
+    """
+    return registry.get(name, alias=alias, **config)
+
+
+__all__ = ["get_cache", "CacheBackend", "registry"]

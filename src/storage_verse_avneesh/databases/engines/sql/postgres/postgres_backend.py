@@ -9,13 +9,12 @@ from typing import Any, Optional
 
 import asyncpg
 
-from ..._register import register
-from ...exceptions import StorageConnectionError, StorageOperationError
+from storage_verse_avneesh.databases._register import register
+from storage_verse_avneesh.exceptions import StorageConnectionError, StorageOperationError
 
 logger = logging.getLogger(__name__)
 BACKEND_NAME = "postgres"
 DISPLAY_NAME = "PostgreSQL"
-CATEGORY = "database"
 SUPPORTS_TRANSACTIONS = True   # via manager.transaction() or pool.acquire() -> conn.transaction()
 SUPPORTS_PUBSUB = False        # asyncpg supports LISTEN/NOTIFY on a raw connection, but this manager doesn't wrap it
 NOTES = (
@@ -23,8 +22,8 @@ NOTES = (
     "fetchrow()/fetchval() for queries and transaction() for multi-statement "
     "transactions - all pull from the managed pool automatically. Drop to "
     "`pool = await manager.get_pool()` directly for anything these don't cover. "
-    "Configuration comes from environment variables, not get_store() kwargs - "
-    "get_store('postgres') takes no config and always returns the same manager. "
+    "Configuration comes from environment variables, not get_database() kwargs - "
+    "get_database('postgres') takes no config and always returns the same manager. "
     "See ENVIRONMENT / DATABASE_URL / DB_HOST / DB_PORT / DB_USER / DB_PASSWORD / DB_NAME."
 )
 
@@ -246,6 +245,10 @@ class DatabaseManager:
                 return await conn.fetchval(query, *args, column=column, timeout=timeout)
         except asyncpg.PostgresError as exc:
             raise StorageOperationError(f"postgres FETCHVAL failed: {exc}") from exc
+
+    async def ping(self) -> bool:
+        """Run SELECT 1 through the pool - used by health()."""
+        return await self.fetchval("SELECT 1") == 1
 
     @asynccontextmanager
     async def transaction(self):

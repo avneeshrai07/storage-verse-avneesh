@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncpg
 import pytest
 
-from storage_verse_avneesh.backends.database.postgres_backend import DatabaseManager
+from storage_verse_avneesh.databases.engines.sql.postgres.postgres_backend import DatabaseManager
 from storage_verse_avneesh.exceptions import StorageOperationError, StorageConnectionError
 
 
@@ -102,6 +102,17 @@ async def test_fetchval_delegates_to_connection(monkeypatch):
     manager, conn = _manager_with_fake_pool(monkeypatch)
     val = await manager.fetchval("SELECT count(*) FROM t")
     assert val == 42
+
+
+async def test_ping_runs_select_1(monkeypatch):
+    manager, conn = _manager_with_fake_pool(monkeypatch)
+    conn.fetchval = _return_one
+    assert await manager.ping() is True
+
+
+async def _return_one(query, *args, column=0, timeout=None):
+    assert query == "SELECT 1"
+    return 1
 
 
 async def test_transaction_yields_connection_and_commits(monkeypatch):

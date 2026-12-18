@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "storage-verse-avneesh"
-version = "0.1.2"
-description = "Async storage router across Redis, Upstash, PostgreSQL, and future backends"
+version = "0.2.0"
+description = "Async cache, database and secrets clients - one entry point per category, created once and reused across your project"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -13,7 +13,7 @@ authors = [
     { name = "Avneesh Rai", email = "ofc.avneesh@gmail.com" },
 ]
 requires-python = ">=3.10"
-keywords = ["storage", "cache", "redis", "upstash", "database", "postgres", "asyncpg", "key-value"]
+keywords = ["storage", "cache", "redis", "upstash", "database", "postgres", "asyncpg", "key-value", "secrets"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -59,3 +59,4 @@ storage_verse_avneesh = ["py.typed"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"

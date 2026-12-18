@@ -2,18 +2,21 @@ from __future__ import annotations
 
 import pytest
 
-from storage_verse_avneesh._register import register, _REGISTRY
+import storage_verse_avneesh  # noqa: F401  -- registers every installed backend
+from storage_verse_avneesh.cache import registry as cache_registry
+from storage_verse_avneesh.lifecycle import CATEGORIES
 
 FAKE_BACKEND_NAME = "test-fake-backend"
 
 
-class _FakeStore:
-    """In-memory stand-in for a real backend — no network involved."""
+class FakeStore:
+    """In-memory stand-in for a real cache backend - no network involved."""
 
     def __init__(self, **config):
         self.config = config
         self.data: dict[str, str] = {}
         self.lists: dict[str, list[str]] = {}
+        self.closed = False
 
     async def get(self, key):
         return self.data.get(key)
@@ -44,7 +47,7 @@ class _FakeStore:
         return True
 
     async def close(self):
-        pass
+        self.closed = True
 
     async def rpush(self, key, *values):
         self.lists.setdefault(key, []).extend(values)
@@ -67,11 +70,21 @@ class _FakeStore:
 
 @pytest.fixture
 def fake_backend():
-    """Register a network-free fake backend for registry/factory tests."""
+    """Register a network-free fake cache backend for the duration of a test."""
 
-    @register(FAKE_BACKEND_NAME)
+    @cache_registry.register(FAKE_BACKEND_NAME)
     def _build_fake_store(**config):
-        return _FakeStore(**config)
+        return FakeStore(**config)
 
     yield FAKE_BACKEND_NAME
-    _REGISTRY.pop(FAKE_BACKEND_NAME, None)
+    cache_registry.unregister(FAKE_BACKEND_NAME)
+
+
+@pytest.fixture(autouse=True)
+async def _isolate_clients():
+    """Every test starts and ends with no live clients in any category."""
+    for registry in CATEGORIES.values():
+        await registry.close_all()
+    yield
+    for registry in CATEGORIES.values():
+        await registry.close_all()
