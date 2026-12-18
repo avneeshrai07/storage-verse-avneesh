@@ -22,11 +22,14 @@ from .exceptions import (
     StorageConfigError,
     StorageConnectionError,
     StorageError,
+    StorageLockError,
     StorageOperationError,
+    StorageUnavailableError,
 )
 from .help import backend_info, help, list_backends
-from .lifecycle import close_all, connect_all, health
+from .lifecycle import close_all, connect_all, health, storage_lifespan
 from .secrets import SecretsBackend, get_secrets
+from .testing import override
 
 __all__ = [
     # entry points
@@ -37,6 +40,9 @@ __all__ = [
     "connect_all",
     "health",
     "close_all",
+    "storage_lifespan",
+    # testing
+    "override",
     # discovery
     "help",
     "list_backends",
@@ -52,5 +58,7 @@ __all__ = [
     "StorageConfigError",
     "StorageConnectionError",
     "StorageOperationError",
+    "StorageUnavailableError",
+    "StorageLockError",
     "SecretNotFoundError",
 ]

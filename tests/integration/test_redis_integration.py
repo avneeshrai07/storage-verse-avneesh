@@ -132,3 +132,81 @@ async def test_close_all_then_new_client_works(redis_url, key):
     assert second is not first
     assert await second.get(k) == "1"
     await second.delete(k)
+
+
+# ── JSON, get_or_set, locks - shared logic, real Redis commands underneath ──
+
+async def test_json_values_round_trip(cache, key):
+    k = key("user")
+    await cache.set_json(k, {"name": "A", "tags": ["x"]}, ttl_seconds=30)
+    assert await cache.get_json(k) == {"name": "A", "tags": ["x"]}
+
+
+async def test_get_or_set_runs_the_loader_once_for_a_hot_key(cache, key):
+    k, calls = key("hot"), []
+
+    async def loader():
+        calls.append(1)
+        await asyncio.sleep(0.05)
+        return {"v": 1}
+
+    results = await asyncio.gather(*(cache.get_or_set(k, loader, ttl_seconds=30, json=True) for _ in range(30)))
+    assert results == [{"v": 1}] * 30 and len(calls) == 1
+
+
+async def test_two_clients_share_one_lock_like_two_processes(redis_url, key):
+    a = get_cache("redis", url=redis_url, alias="proc-a")
+    b = get_cache("redis", url=redis_url, alias="proc-b")
+    name = key("job")
+    inside = peak = 0
+
+    async def worker(client):
+        nonlocal inside, peak
+        async with client.lock(name, ttl_seconds=10):
+            inside += 1
+            peak = max(peak, inside)
+            await asyncio.sleep(0.02)
+            inside -= 1
+
+    await asyncio.gather(*(worker(c) for c in (a, b, a, b, a, b)))
+    assert peak == 1
+
+
+async def test_two_clients_run_the_loader_only_once_between_them(redis_url, key):
+    a = get_cache("redis", url=redis_url, alias="proc-a")
+    b = get_cache("redis", url=redis_url, alias="proc-b")
+    k, calls = key("shared-hot"), []
+
+    async def loader():
+        calls.append(1)
+        await asyncio.sleep(0.1)
+        return "built"
+
+    results = await asyncio.gather(*(c.get_or_set(k, loader, ttl_seconds=30) for c in (a, b) * 5))
+    assert results == ["built"] * 10 and len(calls) == 1
+
+
+async def test_unlock_only_deletes_the_holders_own_value(cache, key):
+    k = key("lock")
+    assert await cache.set_if_absent(k, "mine", ttl_seconds=10) is True
+    assert await cache.set_if_absent(k, "theirs", ttl_seconds=10) is False
+    assert await cache.delete_if_equals(k, "theirs") is False
+    assert await cache.get(k) == "mine"
+    assert await cache.delete_if_equals(k, "mine") is True
+    assert await cache.get(k) is None
+
+
+async def test_memory_backend_matches_redis_behaviour(cache, key):
+    """The in-memory stand-in must behave like the real thing for what tests rely on."""
+    mem = get_cache("memory", alias="parity")
+    k = key("parity")
+    for store in (cache, mem):
+        await store.delete(k)
+        assert await store.incr(k, 3) == 3
+        await store.delete(k)
+        await store.rpush(k, "a", "b", "c", "d")
+        await store.ltrim(k, -2, -1)
+        assert await store.lrange(k, 0, -1) == ["c", "d"]
+        assert await store.lrange(k, -1, -1) == ["d"]
+        assert await store.delete(k) == 1
+        assert await store.exists(k) is False

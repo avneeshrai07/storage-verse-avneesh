@@ -63,10 +63,9 @@ async def get_user(user_id: int):
     return await db.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
 ```
 
-**`app/main.py`** — optional warm-up, a health endpoint, and clean shutdown:
+**`app/main.py`** — warm-up at startup, a health endpoint, and clean shutdown in one line. To add your own startup code, wrap it: `async with sv.storage_lifespan(app): ... yield ...`. Use `storage_lifespan(app, connect=False)` to keep lazy connections but still close cleanly.
 
 ```python
-from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 from fastapi import FastAPI
 
@@ -75,13 +74,7 @@ load_dotenv()
 import storage_verse_avneesh as sv
 import app.storage_configs  # noqa: F401  -- creates the clients
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    await sv.connect_all()   # optional: a bad URL/password fails here, at boot
-    yield
-    await sv.close_all()     # closes every pool in every category
-
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(lifespan=sv.storage_lifespan)   # connect_all() at startup, close_all() at shutdown
 
 @app.get("/healthz")
 async def healthz():
@@ -118,6 +111,7 @@ async def healthz():
 |---|---|---|---|
 | cache | `redis` | `redis` | needs `url`; pub/sub and transactions |
 | cache | `upstash` | `upstash` | needs `url`, `token`; REST-based, no pub/sub or transactions |
+| cache | `memory` | — | in-process, no server; for tests and local runs |
 | databases | `postgres` | `database` | arguments and/or env vars (below) |
 | databases | `neon` | `database` | Neon provider: Postgres with Neon defaults; reads `NEON_DATABASE_URL` |
 | secrets | `env` | — | reads `os.environ`; optional `prefix` |
@@ -132,6 +126,59 @@ await cache.rpush("recent", "a", "b")    # bounded rolling windows:
 await cache.ltrim("recent", -100, -1)    #   push, trim to last N,
 await cache.lrange("recent", 0, -1)      #   read back
 ```
+
+#### Cache features (every cache backend)
+
+```python
+await cache.set_json("user:1", {"name": "A"}, ttl_seconds=60)   # JSON in, JSON out
+user = await cache.get_json("user:1")
+
+# Cache-aside with stampede protection: when a hot key is missing, ONE caller
+# runs the loader (in this process and across processes); the rest wait for it.
+user = await cache.get_or_set("user:1", load_user, ttl_seconds=60, json=True)
+
+# A lock shared by every process using this cache; frees itself if the holder dies.
+async with cache.lock("nightly-job", ttl_seconds=60):
+    ...
+```
+
+Values stay plain strings unless you use the `_json` methods or `json=True`.
+`get_or_set` runs the loader anyway if the lock can't be had within `lock_wait`
+seconds, so a stuck lock never takes your app down.
+
+#### Dropped connections, timeouts and outages
+
+| | Redis | Upstash |
+|---|---|---|
+| Lost connection | redis-py retries 3× with backoff; idle connections are health-checked every 30s | each request retried 3× (0.5s apart) |
+| Hung command | `socket_timeout=10` | `operation_timeout=10` (Upstash's own client has none) |
+| Another event loop (Celery, `asyncio.run`) | client rebuilt automatically | client rebuilt automatically |
+
+A retried write can run twice if the connection drops after the server applied
+it (`incr`, `rpush`). Redis: pass `retry=None` to switch retries off.
+
+**Circuit breaker** (cache and Postgres). After 5 connection failures in a row
+calls fail at once with `StorageUnavailableError` (a `StorageConnectionError`)
+for 30 seconds, then one trial call checks whether the backend is back. This
+stops a dead backend from stalling every request through its retries.
+Tune with `breaker_threshold=` / `breaker_reset=`; `breaker_threshold=0` turns it off.
+Errors the server itself returned (bad SQL, wrong key type) never trip it.
+
+### Testing your own code
+
+```python
+from storage_verse_avneesh import override
+from app.storage_configs import cache, db          # the same objects your code uses
+
+async def test_endpoint():
+    with override(cache):                          # fresh in-memory cache, no Redis needed
+        ...
+    with override(db, FakeDatabase()):             # any object with the same methods
+        ...
+```
+
+Outside the block, `cache` and `db` are exactly as they were. `get_cache("memory")`
+gives the same in-memory backend directly.
 
 ### Databases (PostgreSQL)
 
@@ -151,6 +198,7 @@ db = get_database("postgres")   # all from env: ENVIRONMENT=local_environment + 
 | `host`, `port`, `user`, `password`, `database` | `DB_*` env vars (`port` → 5432) | |
 | `ssl` | none (`"require"` for `DATABASE_URL`) | e.g. `"require"` or an `ssl.SSLContext` |
 | `min_size`, `max_size` | 2, 20 | pool size |
+| `breaker_threshold`, `breaker_reset` | 5, 30s | circuit breaker (see above) |
 | `statement_cache_size` | 1000 | set `0` behind a PgBouncer that lacks prepared-statement support (Neon's pooler works with the default) |
 | `connect_timeout` | 10s | per connection attempt |
 | `command_timeout` | none | default per query; override with `timeout=` per call |
@@ -235,7 +283,9 @@ All inherit from `StorageError`, so one `except` covers every backend:
 - `BackendUnavailableError` — the backend exists but its dependency isn't installed (message has the pip command).
 - `StorageConfigError` — invalid config, e.g. an alias reused with different settings.
 - `StorageConnectionError` — a backend couldn't be reached.
+- `StorageUnavailableError` (a `StorageConnectionError`) — failed instantly because the circuit breaker is open.
 - `StorageOperationError` — an operation (get/set/fetch/…) failed.
+- `StorageLockError` (a `StorageOperationError`) — `cache.lock()` couldn't get the lock within its wait time.
 - `SecretNotFoundError` — `require()` found no such secret.
 
 ## Package layout
@@ -247,7 +297,8 @@ src/storage_verse_avneesh/
 ├── lifecycle.py         connect_all / health / close_all
 ├── help.py              help / list_backends / backend_info
 ├── exceptions.py
-├── cache/               get_cache()      — redis/, upstash/
+├── testing.py           override() for tests
+├── cache/               get_cache()      — redis/, upstash/, memory/
 ├── databases/           get_database()   — engines/sql/postgres/, providers/neon_db/ (more providers planned)
 └── secrets/             get_secrets()    — env/
 ```

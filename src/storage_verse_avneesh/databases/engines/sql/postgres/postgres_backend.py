@@ -10,6 +10,11 @@ from typing import Any, Awaitable, Callable, Optional
 
 import asyncpg
 
+from storage_verse_avneesh._breaker import (
+    DEFAULT_FAILURE_THRESHOLD,
+    DEFAULT_RESET_TIMEOUT,
+    CircuitBreaker,
+)
 from storage_verse_avneesh.databases._register import register
 from storage_verse_avneesh.exceptions import (
     StorageConfigError,
@@ -39,6 +44,7 @@ _CONFIG_KEYS = frozenset({
     "dsn", "host", "port", "user", "password", "database", "ssl",
     "min_size", "max_size", "statement_cache_size",
     "connect_timeout", "command_timeout", "retry_delay",
+    "breaker_threshold", "breaker_reset",
 })
 _CONNECTION_FIELDS = ("host", "port", "user", "password", "database")
 
@@ -82,6 +88,8 @@ class DatabaseManager:
         connect_timeout: float = 10.0,
         command_timeout: Optional[float] = None,
         retry_delay: float = 0.2,
+        breaker_threshold: int = DEFAULT_FAILURE_THRESHOLD,
+        breaker_reset: float = DEFAULT_RESET_TIMEOUT,
     ):
         if dsn is not None and any(v is not None for v in (host, port, user, password, database)):
             raise StorageConfigError(
@@ -101,6 +109,7 @@ class DatabaseManager:
         self._connect_timeout = connect_timeout
         self._command_timeout = command_timeout
         self._retry_delay = retry_delay
+        self._breaker = CircuitBreaker("postgres", breaker_threshold, breaker_reset)
 
         self._db_pool: Optional[asyncpg.pool.Pool] = None
         # A pool belongs to the event loop that created it. If this manager
@@ -394,7 +403,33 @@ class DatabaseManager:
         else:
             self._discard_pool(pool)
 
+    def _guarded(self, outcome: BaseException | None) -> None:
+        """Tell the circuit breaker how a call ended (None = it worked)."""
+        if outcome is None or isinstance(outcome, StorageOperationError):
+            self._breaker.record_success()           # the server answered (even with an error)
+        elif isinstance(outcome, StorageConnectionError):
+            self._breaker.record_failure()           # couldn't reach it / lost it
+        else:
+            self._breaker.abandon()                  # cancelled, or the caller's mistake
+
     async def _run(
+        self,
+        op: str,
+        call: Callable[[asyncpg.Connection], Awaitable[Any]],
+        *,
+        retry_mid_command: bool,
+    ) -> Any:
+        """_run_once() behind the circuit breaker: fail fast while the database is known to be down."""
+        self._breaker.before_call()
+        try:
+            result = await self._run_once(op, call, retry_mid_command=retry_mid_command)
+        except BaseException as exc:
+            self._guarded(exc)
+            raise
+        self._guarded(None)
+        return result
+
+    async def _run_once(
         self,
         op: str,
         call: Callable[[asyncpg.Connection], Awaitable[Any]],
@@ -507,6 +542,17 @@ class DatabaseManager:
                 raise StorageOperationError(f"postgres transaction failed: {exc}") from exc
 
     async def _acquire(self, stack: AsyncExitStack) -> asyncpg.Connection:
+        """_acquire_once() behind the circuit breaker."""
+        self._breaker.before_call()
+        try:
+            conn = await self._acquire_once(stack)
+        except BaseException as exc:
+            self._guarded(exc)
+            raise
+        self._guarded(None)
+        return conn
+
+    async def _acquire_once(self, stack: AsyncExitStack) -> asyncpg.Connection:
         """Acquire a pooled connection into `stack`, retrying once if the pool is dead."""
         for attempt in (1, 2):
             pool: Optional[asyncpg.pool.Pool] = None
@@ -543,6 +589,9 @@ def build_postgres_manager(**config) -> DatabaseManager:
         connect_timeout      seconds to open a connection (default 10)
         command_timeout      default seconds per query (default none)
         retry_delay          pause before the one automatic retry (default 0.2s)
+        breaker_threshold    connection failures in a row before calls fail at once with
+                             StorageUnavailableError (default 5; 0 turns it off)
+        breaker_reset        seconds to wait before trying the database again (default 30)
 
     With no arguments it behaves as before: ENVIRONMENT=local_environment
     reads DATABASE_URL, any other value reads DB_HOST/DB_USER/DB_PASSWORD/DB_NAME.

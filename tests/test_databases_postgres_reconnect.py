@@ -215,3 +215,75 @@ async def test_transaction_gives_up_if_no_connection_after_one_retry(monkeypatch
     with pytest.raises(StorageConnectionError, match="could not get a connection"):
         async with manager.transaction():
             pytest.fail("block must not run without a connection")
+
+
+# ── circuit breaker: stop hammering a database that is down ──────────
+
+from storage_verse_avneesh.exceptions import StorageUnavailableError
+
+
+def _down_manager(monkeypatch, **config):
+    attempts = []
+
+    async def refused(**kwargs):
+        attempts.append(1)
+        raise ConnectionRefusedError("db is down")
+
+    monkeypatch.setattr(postgres_backend.asyncpg, "create_pool", refused)
+    return DatabaseManager(dsn="postgresql://h/db", retry_delay=0, **config), attempts
+
+
+async def test_breaker_opens_after_repeated_failures_and_stops_touching_the_database(monkeypatch):
+    manager, attempts = _down_manager(monkeypatch, breaker_threshold=3)
+
+    for _ in range(3):
+        with pytest.raises(StorageConnectionError):
+            await manager.fetchval("SELECT 1")
+    tried = len(attempts)
+    assert tried == 6                       # 3 calls x (try + one retry)
+
+    with pytest.raises(StorageUnavailableError):
+        await manager.fetchval("SELECT 1")
+    assert len(attempts) == tried           # failed instantly, nothing was attempted
+
+
+async def test_breaker_closes_again_when_the_database_comes_back(monkeypatch):
+    manager, _ = _down_manager(monkeypatch, breaker_threshold=1, breaker_reset=30)
+    with pytest.raises(StorageConnectionError):
+        await manager.fetchval("SELECT 1")
+    with pytest.raises(StorageUnavailableError):
+        await manager.fetchval("SELECT 1")
+
+    manager._breaker._opened_at -= 31       # cool-down passes, and the database is back
+    monkeypatch.setattr(postgres_backend.asyncpg, "create_pool", PoolFactory(ScriptedPool(outcomes=[1, 1])))
+    assert await manager.fetchval("SELECT 1") == 1
+    assert await manager.fetchval("SELECT 1") == 1
+    assert manager._breaker.state == "closed"
+
+
+async def test_sql_errors_do_not_trip_the_breaker(monkeypatch):
+    bad_sql = asyncpg.UndefinedTableError('relation "nope" does not exist')
+    manager, _ = _manager(monkeypatch, ScriptedPool(outcomes=[bad_sql] * 10))
+    manager._breaker.failure_threshold = 2
+    for _ in range(6):
+        with pytest.raises(StorageOperationError):
+            await manager.fetchval("SELECT * FROM nope")
+    assert manager._breaker.state == "closed"
+
+
+async def test_transactions_respect_the_breaker(monkeypatch):
+    manager, _ = _down_manager(monkeypatch, breaker_threshold=1)
+    with pytest.raises(StorageConnectionError):
+        async with manager.transaction():
+            pass
+    with pytest.raises(StorageUnavailableError):
+        async with manager.transaction():
+            pass
+
+
+async def test_breaker_can_be_turned_off_for_postgres(monkeypatch):
+    manager, attempts = _down_manager(monkeypatch, breaker_threshold=0)
+    for _ in range(10):
+        with pytest.raises(StorageConnectionError):
+            await manager.fetchval("SELECT 1")
+    assert len(attempts) == 20

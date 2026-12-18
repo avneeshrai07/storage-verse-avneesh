@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "storage-verse-avneesh"
-version = "0.2.1"
+version = "0.3.0"
 description = "Async cache, database and secrets clients - one entry point per category, created once and reused across your project"
 readme = "README.md"
 license = "Apache-2.0"
@@ -28,7 +28,7 @@ dependencies = []
 
 [project.optional-dependencies]
 redis = [
-    "redis>=5.0",
+    "redis>=5.0.1",
 ]
 upstash = [
     "upstash-redis>=1.0",

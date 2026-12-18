@@ -5,6 +5,7 @@ Cache category - single entry point: get_cache().
 
     cache = get_cache("redis", url=REDIS_URL)
     cache = get_cache("upstash", url=UPSTASH_URL, token=UPSTASH_TOKEN)
+    cache = get_cache("memory")        # in-process; no server, for tests and local runs
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from .protocols import CacheBackend
 _BACKENDS = {
     "redis": (".redis.redis_backend", "redis"),
     "upstash": (".upstash.upstash_backend", "upstash"),
+    "memory": (".memory.memory_backend", "memory"),
 }
 registry.load(_BACKENDS, package=__name__)
 
@@ -33,6 +35,7 @@ def get_cache(name: str, *, alias: Optional[str] = None, **config: Any) -> Cache
 
         redis:   get_cache("redis", url="redis://localhost:6379/0")
         upstash: get_cache("upstash", url=..., token=...)
+        memory:  get_cache("memory")
 
     Pass alias="..." for a separate client even when config is identical.
     """

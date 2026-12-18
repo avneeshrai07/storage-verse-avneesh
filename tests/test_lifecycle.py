@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import storage_verse_avneesh as sv
 
 
@@ -41,3 +43,57 @@ async def test_creating_clients_never_connects_at_import_time():
     # creating the client succeeds because nothing is awaited.
     db = sv.get_database("postgres")
     assert db is sv.get_database("postgres")
+
+
+# ── storage_lifespan: startup and shutdown as one FastAPI lifespan ──────
+
+async def test_storage_lifespan_connects_on_startup_and_closes_on_shutdown(fake_backend):
+    store = sv.get_cache(fake_backend, url="fake://lifespan")
+    seen = []
+
+    async with sv.storage_lifespan(app=object()):
+        seen.append(store.closed)
+    seen.append(store.closed)
+
+    assert seen == [False, True]
+
+
+async def test_storage_lifespan_closes_even_if_the_app_fails(fake_backend):
+    store = sv.get_cache(fake_backend, url="fake://lifespan-fail")
+    with pytest.raises(RuntimeError):
+        async with sv.storage_lifespan():
+            raise RuntimeError("app crashed")
+    assert store.closed
+
+
+async def test_storage_lifespan_fails_startup_when_a_backend_is_unreachable(fake_backend, monkeypatch):
+    store = sv.get_cache(fake_backend, url="fake://lifespan-down")
+
+    async def down():
+        raise ConnectionError("no")
+
+    monkeypatch.setattr(store, "ping", down)
+    with pytest.raises(sv.StorageConnectionError):
+        async with sv.storage_lifespan():
+            raise AssertionError("the app must not start")
+    assert store.closed                       # and nothing is left open
+
+
+async def test_storage_lifespan_can_skip_the_warm_up(fake_backend, monkeypatch):
+    store = sv.get_cache(fake_backend, url="fake://lifespan-lazy")
+    pinged = []
+
+    async def ping():
+        pinged.append(1)
+        return True
+
+    monkeypatch.setattr(store, "ping", ping)
+    async with sv.storage_lifespan(connect=False):
+        pass
+    assert pinged == [] and store.closed
+
+
+async def test_storage_lifespan_works_as_a_fastapi_lifespan_argument():
+    # FastAPI calls lifespan(app) and enters the result
+    async with sv.storage_lifespan(object()):
+        pass

@@ -4,12 +4,13 @@ import pytest
 
 import storage_verse_avneesh  # noqa: F401  -- registers every installed backend
 from storage_verse_avneesh.cache import registry as cache_registry
+from storage_verse_avneesh.cache._extras import CacheExtras
 from storage_verse_avneesh.lifecycle import CATEGORIES
 
 FAKE_BACKEND_NAME = "test-fake-backend"
 
 
-class FakeStore:
+class FakeStore(CacheExtras):
     """In-memory stand-in for a real cache backend - no network involved."""
 
     def __init__(self, **config):
@@ -66,6 +67,18 @@ class FakeStore:
         items = self.lists.get(key, [])
         stop_index = None if stop == -1 else stop + 1
         return items[start:stop_index]
+
+    async def set_if_absent(self, key, value, ttl_seconds=None):
+        if key in self.data:
+            return False
+        self.data[key] = value
+        return True
+
+    async def delete_if_equals(self, key, value):
+        if self.data.get(key) == value:
+            del self.data[key]
+            return True
+        return False
 
 
 @pytest.fixture

@@ -38,3 +38,16 @@ class SecretNotFoundError(StorageError, KeyError):
     def __str__(self) -> str:
         # KeyError's default str() wraps the message in quotes; keep it readable.
         return str(self.args[0]) if self.args else ""
+
+
+class StorageUnavailableError(StorageConnectionError):
+    """
+    Raised immediately, without touching the backend, while its circuit
+    breaker is open: it failed several times in a row and is being given a
+    cool-down. Catch StorageConnectionError to handle this and a real
+    connection failure the same way.
+    """
+
+
+class StorageLockError(StorageOperationError):
+    """Raised when a cache lock couldn't be acquired within its wait time."""

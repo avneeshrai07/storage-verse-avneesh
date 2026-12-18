@@ -2,10 +2,12 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+import httpx
 from upstash_redis.asyncio import Redis as _UpstashClient
 
+from storage_verse_avneesh.cache._base import CacheClient
 from storage_verse_avneesh.cache._register import register
-from storage_verse_avneesh.exceptions import StorageConnectionError, StorageOperationError
+from storage_verse_avneesh.exceptions import StorageConnectionError
 
 logger = logging.getLogger(__name__)
 BACKEND_NAME = "upstash"
@@ -18,79 +20,95 @@ NOTES = (
     "Upstash's REST protocol doesn't provide."
 )
 
+_DELETE_IF_EQUALS = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
+)
 
-class UpstashStore:
-    """Key-value store backed by Upstash's REST Redis API."""
 
-    def __init__(self, url: str, token: str):
-        self._client = _UpstashClient(url=url, token=token)
+class UpstashStore(CacheClient):
+    """
+    Key-value store backed by Upstash's REST Redis API.
+
+    Each command is its own HTTP request, so there is no connection to lose,
+    but requests can fail or hang. Defaults (pass any to get_cache('upstash', ...)):
+
+    - rest_retries=3, rest_retry_interval=0.5   a failed request is retried
+      after 0.5s (a fixed pause). A write whose response was lost can run twice.
+    - operation_timeout=10   an overall limit per command, retries included.
+      Upstash's own client has no timeout and would otherwise wait forever.
+
+    Circuit breaker: see RedisStore (breaker_threshold / breaker_reset).
+    """
+
+    LABEL = "upstash"
+
+    def __init__(
+        self,
+        url: str,
+        token: str,
+        *,
+        rest_retries: int = 3,
+        rest_retry_interval: float = 0.5,
+        operation_timeout: Optional[float] = 10.0,
+        breaker_threshold: int = 5,
+        breaker_reset: float = 30.0,
+        **client_kwargs,
+    ):
+        super().__init__(
+            breaker_threshold=breaker_threshold, breaker_reset=breaker_reset,
+            operation_timeout=operation_timeout,
+        )
+        self._url, self._token = url, token
+        self._client_kwargs = dict(rest_retries=rest_retries, rest_retry_interval=rest_retry_interval, **client_kwargs)
+
+    def _make_client(self) -> _UpstashClient:
+        return _UpstashClient(url=self._url, token=self._token, **self._client_kwargs)
+
+    def _is_connection_error(self, exc: BaseException) -> bool:
+        return isinstance(exc, (httpx.TransportError, OSError))
+
+    async def _close_raw(self, raw: _UpstashClient) -> None:
+        await raw.close()
 
     async def get(self, key: str) -> Optional[str]:
-        try:
-            return await self._client.get(key)
-        except Exception as exc:
-            raise StorageOperationError(f"upstash GET {key!r} failed: {exc}") from exc
+        return await self._call("GET", key, lambda c: c.get(key))
 
     async def set(self, key: str, value: str, ttl_seconds: Optional[int] = None) -> bool:
-        try:
-            result = await self._client.set(key, value, ex=ttl_seconds)
-            return result is not None
-        except Exception as exc:
-            raise StorageOperationError(f"upstash SET {key!r} failed: {exc}") from exc
+        return (await self._call("SET", key, lambda c: c.set(key, value, ex=ttl_seconds))) is not None
 
     async def delete(self, key: str) -> int:
-        try:
-            return await self._client.delete(key)
-        except Exception as exc:
-            raise StorageOperationError(f"upstash DELETE {key!r} failed: {exc}") from exc
+        return await self._call("DELETE", key, lambda c: c.delete(key))
 
     async def exists(self, key: str) -> bool:
-        try:
-            return bool(await self._client.exists(key))
-        except Exception as exc:
-            raise StorageOperationError(f"upstash EXISTS {key!r} failed: {exc}") from exc
+        return bool(await self._call("EXISTS", key, lambda c: c.exists(key)))
 
     async def expire(self, key: str, ttl_seconds: int) -> bool:
-        try:
-            return bool(await self._client.expire(key, ttl_seconds))
-        except Exception as exc:
-            raise StorageOperationError(f"upstash EXPIRE {key!r} failed: {exc}") from exc
+        return bool(await self._call("EXPIRE", key, lambda c: c.expire(key, ttl_seconds)))
 
     async def incr(self, key: str, amount: int = 1) -> int:
-        try:
-            return await self._client.incrby(key, amount)
-        except Exception as exc:
-            raise StorageOperationError(f"upstash INCR {key!r} failed: {exc}") from exc
+        return await self._call("INCR", key, lambda c: c.incrby(key, amount))
 
     async def ping(self) -> bool:
-        try:
-            response = await self._client.ping()
-            return bool(response)
-        except Exception as exc:
-            raise StorageConnectionError(f"upstash PING failed: {exc}") from exc
-
-    async def close(self) -> None:
-        # REST-based client - no persistent connection to close, but keep
-        # the method so every backend can be treated uniformly by callers.
-        pass
+        return bool(await self._call("PING", None, lambda c: c.ping(), error=StorageConnectionError))
 
     async def rpush(self, key: str, *values: str) -> int:
-        try:
-            return await self._client.rpush(key, *values)
-        except Exception as exc:
-            raise StorageOperationError(f"upstash RPUSH {key!r} failed: {exc}") from exc
+        return await self._call("RPUSH", key, lambda c: c.rpush(key, *values))
 
     async def ltrim(self, key: str, start: int, stop: int) -> bool:
-        try:
-            return bool(await self._client.ltrim(key, start, stop))
-        except Exception as exc:
-            raise StorageOperationError(f"upstash LTRIM {key!r} failed: {exc}") from exc
+        return bool(await self._call("LTRIM", key, lambda c: c.ltrim(key, start, stop)))
 
     async def lrange(self, key: str, start: int, stop: int) -> list[str]:
-        try:
-            return await self._client.lrange(key, start, stop)
-        except Exception as exc:
-            raise StorageOperationError(f"upstash LRANGE {key!r} failed: {exc}") from exc
+        return await self._call("LRANGE", key, lambda c: c.lrange(key, start, stop))
+
+    async def set_if_absent(self, key: str, value: str, ttl_seconds: Optional[int] = None) -> bool:
+        """Set `key` only if it doesn't exist yet. True if this call set it."""
+        return bool(await self._call("SETNX", key, lambda c: c.set(key, value, nx=True, ex=ttl_seconds)))
+
+    async def delete_if_equals(self, key: str, value: str) -> bool:
+        """Delete `key` only if it still holds `value`, atomically. True if it was deleted."""
+        return bool(await self._call(
+            "DEL-IF", key, lambda c: c.eval(_DELETE_IF_EQUALS, keys=[key], args=[value])
+        ))
 
 
 @register(BACKEND_NAME)

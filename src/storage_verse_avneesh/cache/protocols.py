@@ -1,14 +1,16 @@
-# src/storage_verse_avneesh/protocols.py
+# src/storage_verse_avneesh/cache/protocols.py
 
 from __future__ import annotations
 
-from typing import Optional, Protocol, runtime_checkable
+from typing import Any, Awaitable, Callable, Optional, Protocol, Union, runtime_checkable
+
+from ._extras import CacheLock
 
 
 @runtime_checkable
 class CacheBackend(Protocol):
     """
-    Common interface every key-value backend (Redis, Upstash, ...) implements.
+    Common interface every key-value backend (Redis, Upstash, in-memory) implements.
 
     New backends don't need to inherit from this - it's a structural
     (duck-typed) Protocol, so any class implementing these methods with
@@ -30,3 +32,25 @@ class CacheBackend(Protocol):
     async def rpush(self, key: str, *values: str) -> int: ...
     async def ltrim(self, key: str, start: int, stop: int) -> bool: ...
     async def lrange(self, key: str, start: int, stop: int) -> list[str]: ...
+
+    # Building blocks for locks (see CacheExtras for the user-facing features).
+    async def set_if_absent(self, key: str, value: str, ttl_seconds: Optional[int] = None) -> bool: ...
+    async def delete_if_equals(self, key: str, value: str) -> bool: ...
+
+    # Features every backend gets from CacheExtras.
+    async def get_json(self, key: str) -> Any: ...
+    async def set_json(self, key: str, value: Any, ttl_seconds: Optional[int] = None) -> bool: ...
+    async def get_or_set(
+        self,
+        key: str,
+        loader: Callable[[], Union[Any, Awaitable[Any]]],
+        ttl_seconds: Optional[int] = None,
+        *,
+        json: bool = False,
+        lock: bool = True,
+        lock_ttl: int = 30,
+        lock_wait: float = 10.0,
+    ) -> Any: ...
+    def lock(
+        self, key: str, ttl_seconds: float = 30, wait: float = 10.0, retry_interval: float = 0.05
+    ) -> CacheLock: ...
