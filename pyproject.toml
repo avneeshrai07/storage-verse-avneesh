@@ -60,3 +60,6 @@ storage_verse_avneesh = ["py.typed"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: needs a real PostgreSQL / Redis server (TEST_POSTGRES_DSN / TEST_REDIS_URL); skipped without one",
+]

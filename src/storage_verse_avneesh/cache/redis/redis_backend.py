@@ -16,10 +16,18 @@ NOTES = "Standard Redis (self-hosted or managed), connected over a pooled TCP co
 
 
 class RedisStore:
-    """Key-value store backed by a Redis server, reachable at `url`."""
+    """
+    Key-value store backed by a Redis server, reachable at `url`.
+
+    Uses a blocking pool (max_connections=50 by default, override with
+    max_connections=...): when every connection is busy a caller waits for
+    one (up to `timeout`, default 20s) instead of failing. redis-py's
+    default pool raises "Too many connections" past 100 simultaneous calls.
+    """
 
     def __init__(self, url: str, **client_kwargs):
-        self._client = redis.from_url(url, decode_responses=True, **client_kwargs)
+        pool = redis.BlockingConnectionPool.from_url(url, decode_responses=True, **client_kwargs)
+        self._client = redis.Redis(connection_pool=pool, auto_close_connection_pool=True)
 
     async def get(self, key: str) -> Optional[str]:
         try:

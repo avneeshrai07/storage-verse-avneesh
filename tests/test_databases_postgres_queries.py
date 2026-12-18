@@ -158,10 +158,27 @@ async def test_connect_raises_storage_connection_error_after_retries(monkeypatch
     manager = DatabaseManager()
 
     async def always_fails():
-        raise asyncpg.PostgresError("db is down")
+        raise ConnectionRefusedError("db is down")
 
     monkeypatch.setattr(manager, "get_pool", always_fails)
     monkeypatch.setattr(manager, "_ensure_env", _noop)
 
     with pytest.raises(StorageConnectionError, match="failed after 2 attempts"):
         await manager.connect(max_retries=2, initial_delay=0.01, max_delay=0.01)
+
+
+async def test_connect_fails_immediately_when_retrying_cannot_help(monkeypatch):
+    manager = DatabaseManager()
+    attempts = []
+
+    async def wrong_password():
+        attempts.append(1)
+        raise asyncpg.InvalidPasswordError("password authentication failed")
+
+    monkeypatch.setattr(manager, "get_pool", wrong_password)
+    monkeypatch.setattr(manager, "_ensure_env", _noop)
+
+    with pytest.raises(StorageConnectionError, match="could not connect: .*password authentication failed"):
+        await manager.connect(max_retries=5, initial_delay=10)
+
+    assert attempts == [1]   # no backoff, no second attempt

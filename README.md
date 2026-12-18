@@ -49,7 +49,7 @@ from storage_verse_avneesh import get_cache, get_database, get_secrets
 
 secrets = get_secrets("env")
 cache   = get_cache("redis", url=os.environ["REDIS_URL"])
-db      = get_database("postgres")   # reads DATABASE_URL / DB_* env vars
+db      = get_database("postgres")   # or dsn=/host=/user=...; falls back to DATABASE_URL / DB_* env vars
 ```
 
 **`app/services/user_service.py`** — no setup, no connection handling:
@@ -118,7 +118,7 @@ async def healthz():
 |---|---|---|---|
 | cache | `redis` | `redis` | needs `url`; pub/sub and transactions |
 | cache | `upstash` | `upstash` | needs `url`, `token`; REST-based, no pub/sub or transactions |
-| databases | `postgres` | `database` | configured from env vars (below) |
+| databases | `postgres` | `database` | arguments and/or env vars (below) |
 | secrets | `env` | — | reads `os.environ`; optional `prefix` |
 
 ### Cache
@@ -134,9 +134,39 @@ await cache.lrange("recent", 0, -1)      #   read back
 
 ### Databases (PostgreSQL)
 
-Configured from environment variables, read the first time a pool is
-created: `ENVIRONMENT=local_environment` + `DATABASE_URL`, or
-`DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` / `DB_NAME`.
+**Configuration** — pass it as arguments, from environment variables, or mix
+the two (each field you don't pass falls back to its variable):
+
+```python
+db = get_database("postgres", dsn="postgresql://user:pw@host/dbname")
+db = get_database("postgres", host="db.internal", user="app", password=PW, database="shop")
+db = get_database("postgres")   # all from env: ENVIRONMENT=local_environment + DATABASE_URL,
+                                #   or DB_HOST / DB_PORT / DB_USER / DB_PASSWORD / DB_NAME
+```
+
+| Argument | Default | Notes |
+|---|---|---|
+| `dsn` | — | full URL; can't be combined with `host`/`user`/… |
+| `host`, `port`, `user`, `password`, `database` | `DB_*` env vars (`port` → 5432) | |
+| `ssl` | none (`"require"` for `DATABASE_URL`) | e.g. `"require"` or an `ssl.SSLContext` |
+| `min_size`, `max_size` | 2, 20 | pool size |
+| `statement_cache_size` | 1000 | set `0` behind PgBouncer / Neon / Supabase pooled endpoints |
+| `connect_timeout` | 10s | per connection attempt |
+| `command_timeout` | none | default per query; override with `timeout=` per call |
+
+**Two users on the same database** (say an admin and a normal app user) —
+each distinct set of arguments is its own client with its own pool; `alias`
+names them:
+
+```python
+admin = get_database("postgres", user="admin", password=ADMIN_PW, alias="admin", max_size=3)
+app   = get_database("postgres", user="app",   password=APP_PW,   alias="app",   max_size=20)
+```
+
+Size the pools so `workers × (admin.max_size + app.max_size)` stays under
+the server's `max_connections`.
+
+**Queries:**
 
 ```python
 row   = await db.fetchrow("SELECT * FROM users WHERE id = $1", 1)
@@ -148,7 +178,26 @@ async with db.transaction() as conn:   # commits on success, rolls back on error
     await conn.execute("UPDATE accounts SET balance = balance + $1 WHERE id = $2", 100, 2)
 ```
 
-Query failures raise `StorageOperationError`. For anything not covered
+**Reconnecting** — the pool is created on the first query and then reused;
+there is no health-check query per call. If the database restarts or drops
+a connection, the query that hits it rebuilds what's needed and tries once
+more:
+
+| What happened | Result |
+|---|---|
+| Couldn't get a connection (DB down, network blip) | pool rebuilt, retried once |
+| Connection already closed when the command started | retried once |
+| Connection lost *while a `SELECT`/`SHOW`/`VALUES`/`EXPLAIN` ran* | retried once (re-running can't apply anything twice) |
+| Connection lost *while any other command ran* | **not** retried — it may already have been applied; raises `StorageConnectionError` |
+| Inside `db.transaction()` once the block started | never retried; raises, and the transaction rolls back |
+| SQL error, wrong password, query timeout | never retried |
+
+Override the read/write guess per call with `idempotent=True` / `False`
+(e.g. `await db.execute("UPDATE ... WHERE id = $1", 5, idempotent=True)`
+for an update that's safe to repeat).
+
+Errors: `StorageConnectionError` when no connection could be made or one was
+lost; `StorageOperationError` for a failed query. For anything not covered
 (`LISTEN`/`NOTIFY`, cursors), use `pool = await db.get_pool()` directly.
 
 ### Secrets
