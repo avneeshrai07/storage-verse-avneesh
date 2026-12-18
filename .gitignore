@@ -216,3 +216,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# The "env" secrets backend is source code, not a virtualenv
+!src/storage_verse_avneesh/secrets/env/
